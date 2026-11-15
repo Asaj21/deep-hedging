@@ -22,13 +22,13 @@ Headline claims are always stated with their frictions. At zero transaction cost
 
 2. One lambda for the network and the Whalley-Wilmott benchmark. Minimising the entropic risk measure is equivalent to maximising exponential utility with risk aversion lambda. The Whalley-Wilmott no-trade band is derived under exponential utility. Both therefore use the same lambda, defined once in the experiment config and read by both. This makes the main comparison apples-to-apples: same risk preference, same frictions, different method.
 
-3. Reported risk metrics: CVaR at 95% and 99% of the hedged loss, alongside mean and standard deviation of P&L. Training uses the entropic measure; reporting uses what a risk manager reads.
+3. Reported risk metrics: CVaR at 95% and 99% of the hedged loss, alongside mean and standard deviation of P&L. Training uses the entropic measure; reporting uses what a risk manager reads. Differences between strategies are only claimed when a paired bootstrap 95% confidence interval excludes zero.
 
-4. Network state: log-moneyness, time to maturity, current holding delta_{t-1}, and (under stochastic volatility) current variance. The current holding is essential: without it the network cannot know what a trade would cost, and no-trade behaviour cannot emerge.
+4. Network state: log-moneyness, fraction of maturity remaining, current holding delta_{t-1}, and (under stochastic volatility) current variance. The current holding is essential: without it the network cannot know what a trade would cost, and no-trade behaviour cannot emerge. It is included from Phase 1 so the architecture is identical across phases.
 
-5. Network: feedforward, 2-3 hidden layers of 32-64 units, ReLU, weights shared across time steps. Adam optimiser, learning rate 1e-3, batches of 512-1024 paths, 50k-200k simulated paths, with a held-out validation set never used for training.
+5. Network: feedforward, 2 hidden layers of 64 units, ReLU, weights shared across time steps, unconstrained output (nothing call-specific is built in). Adam optimiser, learning rate 1e-3, batches of 1,024 paths, 100,000 training paths.
 
-6. Futures simulated with zero drift. Futures are martingales under the pricing measure, and their real-world drift over a one-month horizon is small. With non-zero drift, a risk-averse optimiser adds a directional position on top of the hedge, which would contaminate the comparison with delta. Zero drift isolates hedging from speculation.
+6. Futures simulated with zero drift. Futures are martingales under the pricing measure, and their real-world drift over a one-month horizon is small. With non-zero drift, a risk-averse optimiser adds a directional position on top of the hedge (demonstrated in Phase 1), which would contaminate the comparison with delta. Zero drift isolates hedging from speculation.
 
 7. Zero interest rate in the hedging simulations. Futures are margined daily and financing over a 30-day horizon is second order. This removes premium interest, margin financing and hedge tailing, so P&L reflects hedging alone; the omission of carry is noted as a limitation. The pricer itself supports a non-zero rate and is tested with one.
 
@@ -36,14 +36,17 @@ Headline claims are always stated with their frictions. At zero transaction cost
 
 9. Futures paths are simulated exactly in log space, F_{t+1} = F_t * exp(-0.5 sigma^2 dt + sigma sqrt(dt) Z), rather than by an Euler step: no discretisation bias and no negative prices.
 
-## Baseline parameters (provisional until Phase 1 training)
+10. Three separate path sets with separate seeds. Training paths fit the weights; validation paths choose the best epoch (so they are slightly used); a test set, touched once per experiment, produces every reported number. Strategies are always compared on the identical test paths.
+
+## Baseline parameters (fixed)
 
 - Underlying: futures, F0 = 100
 - Option: European call, K = 100 (at-the-money)
 - Volatility: 30% annualised
 - Maturity: 30 trading days, rebalanced daily (252 trading days per year)
 - Transaction cost grid: c in {0, 5, 10, 20, 50} basis points of notional per unit traded
-- lambda: 1.0 (P&L in price units with F0 = 100); fixed before Phase 2 training and not changed afterwards
+- lambda = 1.0, frozen at the end of Phase 1, before any Phase 2 training (see Phase 1 result)
+- Seeds: training 42, validation 43, test 44
 
 ## Benchmarks, in order of seriousness
 
@@ -67,14 +70,23 @@ Phase 0 result: PASSED.
 - Put-call parity: max price gap 2.8e-14 over 672 combinations.
 - Monte Carlo: max deviation 1.91 standard errors against a threshold of 3.64; none beyond 3.
 - Hull example: 1.1166 against published 1.12.
-- Discrete delta hedge of a short ATM call (30% vol, 30 trading days, 20,000 paths): P&L standard deviation 0.647 with daily rebalancing and 0.329 with 4x daily, against Derman-Kamal predictions of 0.667 and 0.334. At 10bp costs, mean P&L is -0.27 with daily rebalancing and -0.45 with 4x daily: halving hedging error by trading more raises cost by about two thirds.
+- Discrete delta hedge of a short ATM call (30% vol, 30 trading days, 20,000 paths): P&L standard deviation 0.647 with daily rebalancing and 0.329 with 4x daily, against Derman-Kamal predictions of 0.667 and 0.334. At 10bp costs, mean P&L is -0.27 with daily rebalancing and -0.45 with 4x daily: halving hedging error by trading more raises cost by about two thirds. Re-run weeks later from the same seed, these reproduced to four decimals.
 - Record: outputs/phase0/gate_results.json. CME secondary check deferred.
 
 Phase 1 - Zero-cost replication. GBM paths, no transaction costs. The network should approximately recover the Black-76 delta. Tolerance, fixed before training:
-- Error is measured as network hedge minus Black-76 delta, at every (time, price) state visited on held-out validation paths.
+- Error is measured as network hedge minus Black-76 delta, at every (time, price) state visited on held-out test paths (seed 44, 50,000 paths, never used for training or model selection).
 - Reported as a table of RMSE bucketed by log-moneyness ln(F/K): below -0.10, -0.10 to -0.03, -0.03 to 0.03, 0.03 to 0.10, above 0.10; and by days to expiry: 30-21, 20-11, 10-5, 4-1.
 - Pass requires all three: (a) pooled RMSE no greater than 0.05 (five delta) over states with 5 or more days to expiry; (b) every bucket with |ln(F/K)| no greater than 0.10 and 5 or more days to expiry has RMSE no greater than 0.08; (c) standard deviation of terminal hedged P&L within 10% of the daily Black-76 delta hedge.
 - The 1-4 days to expiry buckets are reported but not gated: near expiry, at-the-money delta approaches a step function and any discrete-time hedger deviates there.
+
+Phase 1 result: PASSED.
+- Training: 100,000 paths, 40 epochs, 1.2 minutes on CPU. Best validation entropic risk 0.2386 against 0.2325 for Black-76 delta on the same paths.
+- Gate: (a) pooled RMSE 0.020; (b) worst near-the-money bucket 0.042; (c) P&L standard deviation ratio 1.078. Largest error 0.071, at the money in the last 4 days (ungated, as pre-registered).
+- Errors are smallest at the money far from expiry (0.007) and grow towards expiry near the money, where gamma rises and delta steepens.
+- The network's hedge is slightly flatter than delta: it over-hedges below the strike and under-hedges above it. On test paths, a paired bootstrap (1,000 resamples) gives entropic risk difference -0.004 (95% CI -0.011 to +0.003), a tie on the training objective; standard deviation +0.050 (significant); CVaR 95% -0.099 and CVaR 99% -0.233 (both significant). At equal entropic risk the network's P&L has a thinner left tail and more dispersion. This is a different point on a near-flat objective, not an improvement on Black-76 at zero cost; the mechanism behind the flattening is not established.
+- Drift experiment (exaggerated drift of 50% a year, zero cost): the network added a speculative position of 0.050 futures per option against Merton's prediction mu / (lambda sigma^2 F) of 0.054. It recovered the size but not the 1/F shape. Its entropic risk fell to 0.067 against 0.243 for delta, purely from speculation; this is why every headline comparison uses zero drift.
+- Lambda sizing: with lambda = 1, the Whalley-Wilmott half-band at the money with 30 days left is 0.061-0.076 futures at 10-20bp, about 0.8-1.0 typical daily delta moves, so every day carries a genuine trade-or-wait decision. The pre-registered rule (band between 0.5 and 2 daily moves at 10-20bp) admitted lambda in {0.3, 1, 3}; lambda = 1 is central. Its variance charge on the zero-cost delta hedge is 5% of the premium. Lambda = 1.0 is frozen for all later phases.
+- Records: outputs/phase1/ (config.json, gate_results.json, training_history.csv, hedge_net_zero_cost.pt, phase1_diagnostics.png, lambda_sizing.csv) and outputs/results_log.csv.
 
 Phase 2 - Transaction costs. Proportional costs, entropic loss, benchmarks 3 and 4.
 Gate: a no-trade band emerges without being coded. Shown by plotting the network's hedge against Black-76 delta, coloured by previous holding; the hysteresis should be visible.
@@ -91,8 +103,8 @@ Phase 6 - Write-up and charts.
 
 - Every script and notebook sets fixed random seeds (NumPy and PyTorch), and the seed is recorded.
 - Every experiment run writes a record (config.json or gate_results.json) next to its outputs in outputs/, recording parameters, seeds and library versions.
-- Validation paths are generated with a different seed from training paths and are never used for training.
-- Independent tests use independent seeds.
+- Every result is also appended to outputs/results_log.csv, one row per run and strategy; re-running a notebook replaces its rows rather than duplicating them.
+- Validation and test paths are generated with different seeds from training paths and are never used for training; the test set is not used for model selection.
 - Every notebook is restarted and run top to bottom before its results are trusted or committed, so no result depends on hidden state from deleted or out-of-order cells.
 - Exact package versions are pinned in requirements.txt.
 
@@ -101,10 +113,11 @@ Phase 6 - Write-up and charts.
 - notebooks/ - one notebook per phase, 01 to 06
 - src/pricing.py - Black-76 prices and Greeks; later the average price option approximation
 - src/simulate.py - path simulation (GBM, later Heston) and Monte Carlo pricing
-- src/hedging.py - P&L accounting used by every strategy; later the network, losses and training loop
+- src/hedging.py - P&L accounting, the hedging network, risk measures and the training loop
 - src/benchmarks.py - delta, Whalley-Wilmott and Leland hedges
-- outputs/ - charts, saved models, and each run's record
+- src/results.py - the run log
+- outputs/ - charts, saved models, each run's record, and results_log.csv
 
 ## Status
 
-Phase 0 complete. Phase 1 next.
+Phase 1 complete. Phase 2 next.
