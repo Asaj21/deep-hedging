@@ -1,0 +1,30 @@
+{
+  "phase": 2,
+  "attempt": 2,
+  "output_mode": "trade",
+  "no_trade_tol": 0.005,
+  "probe_days_left": 20,
+  "control_half_width": 0.0050000000000000044,
+  "control_slope": 0.13357465202579796,
+  "half_widths_at_F100": {
+    "5": 0.005500000000000005,
+    "10": 0.005500000000000005,
+    "20": 0.006000000000000005,
+    "50": 0.009000000000000008
+  },
+  "hysteresis_slopes": {
+    "control: Phase 1 level, 0bp": 0.13357465202579796,
+    "control: trade, 0bp": 0.10725168948206659,
+    "trade, 5bp": 0.1805878870964116,
+    "trade, 10bp": 0.25819780594612946,
+    "trade, 20bp": 0.365446809027278,
+    "trade, 50bp": 0.5518000085324216
+  },
+  "gate_1": false,
+  "gate_2": true,
+  "gate_3": true,
+  "gate_4": true,
+  "phase2_pass": false,
+  "evaluated_on": "validation paths (seed 43); test paths untouched",
+  "timestamp_utc": "2026-12-07T10:08:50+00:00"
+}
