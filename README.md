@@ -6,6 +6,10 @@ Based on Buehler, Gonon, Teichmann and Wood, "Deep Hedging", Quantitative Financ
 
 Author: Ayushmaan (Nonu) Jerath
 
+## Headline result (Phase 2, GBM, daily rebalancing, proportional costs)
+
+On 50,000 untouched test paths, the network's hedge of a short at-the-money call had significantly lower risk than a Whalley-Wilmott no-trade band calibrated to daily rebalancing, at every cost level from 5 to 50bp: entropic risk 2-4% lower and CVaR 99% 9-11% lower (paired bootstrap, 95% confidence intervals excluding zero). It pays slightly more in transaction costs to obtain a thinner loss tail, and it learned a soft band (partial adjustment) rather than the textbook hard no-trade band. At zero cost it ties Black-76 delta on the risk measure it was trained on, as it should.
+
 ## The problem
 
 A short option is hedged with futures, rebalanced daily. Terminal P&L per unit of option:
@@ -22,7 +26,7 @@ Headline claims are always stated with their frictions. At zero transaction cost
 
 2. One lambda for the network and the Whalley-Wilmott benchmark. Minimising the entropic risk measure is equivalent to maximising exponential utility with risk aversion lambda. The Whalley-Wilmott no-trade band is derived under exponential utility. Both therefore use the same lambda, defined once in the experiment config and read by both. This makes the main comparison apples-to-apples: same risk preference, same frictions, different method.
 
-3. Reported risk metrics: CVaR at 95% and 99% of the hedged loss, alongside mean and standard deviation of P&L. Training uses the entropic measure; reporting uses what a risk manager reads. Differences between strategies are only claimed when a paired bootstrap 95% confidence interval excludes zero.
+3. Reported risk metrics: CVaR at 95% and 99% of the hedged loss, alongside mean and standard deviation of P&L, turnover and the share of days with a trade. Training uses the entropic measure; reporting uses what a risk manager reads. Differences between strategies are only claimed when a paired bootstrap 95% confidence interval excludes zero.
 
 4. Network state: log-moneyness, fraction of maturity remaining, current holding delta_{t-1}, and (under stochastic volatility) current variance. The current holding is essential: without it the network cannot know what a trade would cost, and no-trade behaviour cannot emerge. It is included from Phase 1 so the architecture is identical across phases.
 
@@ -36,7 +40,11 @@ Headline claims are always stated with their frictions. At zero transaction cost
 
 9. Futures paths are simulated exactly in log space, F_{t+1} = F_t * exp(-0.5 sigma^2 dt + sigma sqrt(dt) Z), rather than by an Euler step: no discretisation bias and no negative prices.
 
-10. Three separate path sets with separate seeds. Training paths fit the weights; validation paths choose the best epoch (so they are slightly used); a test set, touched once per experiment, produces every reported number. Strategies are always compared on the identical test paths.
+10. Three separate path sets with separate seeds. Training paths fit the weights; validation paths choose the best epoch and calibrate benchmark parameters (so they are slightly used by both sides); a test set, touched once per experiment, produces every reported number. Strategies are always compared on the identical test paths.
+
+11. The strongest available benchmark. The textbook Whalley-Wilmott band assumes continuous monitoring; under daily rebalancing the hedge already drifts between dates, so the textbook band is too wide and loses to plain daily delta at low costs. The band width is therefore scaled per cost level, with the scale chosen on validation paths before any test evaluation. Both the calibrated and textbook bands are reported.
+
+12. Network output. In Phase 1 the network outputs the hedge level. In Phase 2 the primary network outputs the trade (new hedge = previous holding + output), so that not trading means outputting zero; it was chosen over the level-output network because it scored better on validation at every cost, before the test set was used. Both are reported.
 
 ## Baseline parameters (fixed)
 
@@ -44,16 +52,16 @@ Headline claims are always stated with their frictions. At zero transaction cost
 - Option: European call, K = 100 (at-the-money)
 - Volatility: 30% annualised
 - Maturity: 30 trading days, rebalanced daily (252 trading days per year)
-- Transaction cost grid: c in {0, 5, 10, 20, 50} basis points of notional per unit traded
-- lambda = 1.0, frozen at the end of Phase 1, before any Phase 2 training (see Phase 1 result)
+- Transaction cost grid: c in {0, 5, 10, 20, 50} basis points of notional per unit traded, one way
+- lambda = 1.0, frozen at the end of Phase 1, before any Phase 2 training
 - Seeds: training 42, validation 43, test 44
 
 ## Benchmarks, in order of seriousness
 
 1. No hedge: the floor.
 2. Black-76 delta, rebalanced every step: a straw man under costs. No result claims victory against this alone.
-3. Black-76 delta with a Whalley-Wilmott no-trade band: the main benchmark.
-4. Leland-adjusted volatility delta hedge.
+3. Whalley-Wilmott no-trade band around delta, trading to the nearest band edge when outside it; band width calibrated to daily rebalancing (textbook width also reported). The main benchmark.
+4. Leland-adjusted volatility delta hedge (round-trip cost 2c).
 
 ## Phases and gates
 
@@ -88,8 +96,28 @@ Phase 1 result: PASSED.
 - Lambda sizing: with lambda = 1, the Whalley-Wilmott half-band at the money with 30 days left is 0.061-0.076 futures at 10-20bp, about 0.8-1.0 typical daily delta moves, so every day carries a genuine trade-or-wait decision. The pre-registered rule (band between 0.5 and 2 daily moves at 10-20bp) admitted lambda in {0.3, 1, 3}; lambda = 1 is central. Its variance charge on the zero-cost delta hedge is 5% of the premium. Lambda = 1.0 is frozen for all later phases.
 - Records: outputs/phase1/ (config.json, gate_results.json, training_history.csv, hedge_net_zero_cost.pt, phase1_diagnostics.png, lambda_sizing.csv) and outputs/results_log.csv.
 
-Phase 2 - Transaction costs. Proportional costs, entropic loss, benchmarks 3 and 4.
-Gate: a no-trade band emerges without being coded. Shown by plotting the network's hedge against Black-76 delta, coloured by previous holding; the hysteresis should be visible.
+Phase 2 - Transaction costs. Proportional costs of 5, 10, 20 and 50bp, entropic loss with lambda = 1, benchmarks 3 and 4, one network per cost level trained from scratch on identical paths.
+Gate (as specified): a no-trade band emerges without being coded, with visible hysteresis. Operationalised as four criteria, measured on validation paths by probing each network at F = 95, 100 and 105 with 20 days left (a trade below 0.005 futures counts as no trade): (1) band half-width at 10, 20 and 50bp more than twice a zero-cost control's; (2) half-width rising with cost; (3) at least 95% of out-of-band trades pointing back towards the band; (4) hysteresis slope (regression of hedge minus delta on previous holding minus delta) above the control's at every cost.
+
+Benchmark calibration: on validation paths, the Whalley-Wilmott band-scale grid {0, 0.125, 0.25, 0.375, 0.5, 0.75, 1} gave best scales 0.25, 0.375, 0.5 and 0.5 at 5, 10, 20 and 50bp (saved before any test evaluation). The optimal band is far narrower than the textbook band because daily rebalancing already supplies slack; the textbook band loses to daily delta at 5-10bp and beats it at 20-50bp.
+
+Phase 2 result: gate PARTIAL - hysteresis emerged; a hard no-trade band did not.
+- Attempt 1 (network outputs the hedge level, 40 epochs): criteria 3 and 4 passed, 1 and 2 failed. Band half-widths at F = 100 were 0.006, 0.0055 and 0.009 at 10, 20 and 50bp, against a control of 0.0045. These criteria were set before the run but recorded on GitHub only afterwards.
+- Attempt 2, pre-registered and pushed to GitHub before training (outputs/phase2/attempt2_preregistration.json): the network outputs the trade, so not trading means outputting zero; 80 epochs; a stricter control (the larger of a level-output and a trade-output zero-cost network). Criteria 3 and 4 passed; criterion 1 failed (0.0055, 0.0060 and 0.0090 against a threshold of 0.0100); criterion 2 nominally passed, but the differences (0.0005) are at the probe's resolution and are not counted.
+- What emerged instead is a soft band: partial adjustment towards a target, with a hysteresis slope rising with cost (0.18, 0.26, 0.37 and 0.55 at 5, 10, 20 and 50bp, against 0.11-0.13 for the controls), and a target flattened towards 0.5 like a Leland delta, more so at higher cost. The same policy emerged under both output parameterisations. Theory says the exact optimum under proportional costs is a hard no-trade region; the working hypothesis is that the objective is flat near that optimum, so a smooth approximation loses little. No third attempt was made.
+- Test verdict (seed 44, 50,000 paths, first use in Phase 2; primary network = attempt 2, chosen on validation):
+
+| Entropic risk | 0bp | 5bp | 10bp | 20bp | 50bp |
+|---|---|---|---|---|---|
+| Black-76 delta | 0.240 | 0.388 | 0.537 | 0.842 | 1.800 |
+| Leland | 0.240 | 0.380 | 0.519 | 0.794 | 1.610 |
+| Whalley-Wilmott, textbook | 0.240 | 0.420 | 0.558 | 0.807 | 1.496 |
+| Whalley-Wilmott, calibrated | 0.240 | 0.373 | 0.499 | 0.741 | 1.430 |
+| Network (primary) | 0.231 | 0.362 | 0.488 | 0.723 | 1.370 |
+
+- Paired bootstrap, network minus calibrated Whalley-Wilmott (1,000 resamples): entropic risk -0.011, -0.011, -0.018 and -0.060 at 5, 10, 20 and 50bp; CVaR 95% -0.10 to -0.26; CVaR 99% -0.21 to -0.41; all 95% intervals exclude zero. Mean P&L is 0.004-0.034 lower for the network (it pays slightly more in costs) and its standard deviation is higher at 5-10bp and lower at 20-50bp. The network trades on about 85% of days against 50-75% for calibrated Whalley-Wilmott.
+- At zero cost the network's loss tail is already thinner than delta's (CVaR 95% 1.42 against 1.51), so part of the low-cost advantage is tail-shaping rather than cost management; the cost-specific advantage shows in the gap growing with cost. All results are under GBM with the benchmarks given the true volatility.
+- Records: outputs/phase2/ (config.json, ww_band_scales.json, ww_band_scale_sweep.csv, attempt-1 and attempt-2 networks, histories, gate records and charts, attempt2_preregistration.json, phase2_test_results.csv, phase2_test_bootstrap.csv, phase2_test_comparison.png) and outputs/results_log.csv.
 
 Phase 3 - Stochastic volatility (Heston). Gate: results hold qualitatively.
 
@@ -113,11 +141,11 @@ Phase 6 - Write-up and charts.
 - notebooks/ - one notebook per phase, 01 to 06
 - src/pricing.py - Black-76 prices and Greeks; later the average price option approximation
 - src/simulate.py - path simulation (GBM, later Heston) and Monte Carlo pricing
-- src/hedging.py - P&L accounting, the hedging network, risk measures and the training loop
-- src/benchmarks.py - delta, Whalley-Wilmott and Leland hedges
+- src/hedging.py - P&L accounting, the hedging network (level or trade output), risk measures and the training loop
+- src/benchmarks.py - delta, Whalley-Wilmott (with band scaling) and Leland hedges, and trading statistics
 - src/results.py - the run log
 - outputs/ - charts, saved models, each run's record, and results_log.csv
 
 ## Status
 
-Phase 1 complete. Phase 2 next.
+Phase 2 complete (gate partial). Phase 3 next.

@@ -1,0 +1,8 @@
+{
+  "phase": 2,
+  "evaluated_on": "test paths, seed 44, 50,000 (first and only use in Phase 2)",
+  "primary_network": "network (attempt 2, trade)",
+  "primary_chosen_on": "validation, before the test set was touched",
+  "no_trade_tol_for_days_traded": 0.005,
+  "timestamp_utc": "2026-12-07T10:40:52+00:00"
+}
