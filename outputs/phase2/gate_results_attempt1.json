@@ -1,0 +1,20 @@
+{
+  "phase": 2,
+  "no_trade_tol": 0.005,
+  "probe_days_left": 20,
+  "control_half_width": 0.004500000000000004,
+  "hysteresis_slopes": {
+    "0": 0.13357465202579796,
+    "5": 0.22483069014338106,
+    "10": 0.2836781864416078,
+    "20": 0.3904328842096462,
+    "50": 0.5565140252839514
+  },
+  "gate_1": false,
+  "gate_2": false,
+  "gate_3": true,
+  "gate_4": true,
+  "phase2_pass": false,
+  "evaluated_on": "validation paths (seed 43); test paths untouched",
+  "timestamp_utc": "2026-12-07T09:29:38+00:00"
+}

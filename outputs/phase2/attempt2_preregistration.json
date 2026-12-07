@@ -1,0 +1,49 @@
+{
+  "phase": 2,
+  "attempt": 2,
+  "written_before_training": true,
+  "timestamp_utc": "2026-12-07T09:29:38+00:00",
+  "attempt_1": {
+    "result": "FAIL",
+    "criteria": {
+      "gate_1": false,
+      "gate_2": false,
+      "gate_3": true,
+      "gate_4": true
+    },
+    "control_half_width": 0.004500000000000004,
+    "hysteresis_slopes": {
+      "0": 0.13357465202579796,
+      "5": 0.22483069014338106,
+      "10": 0.2836781864416078,
+      "20": 0.3904328842096462,
+      "50": 0.5565140252839514
+    },
+    "diagnosis": "The network learned a soft band (partial adjustment, with a Leland-like flattened target) rather than a hard no-trade region. Hypothesis: a network that outputs the hedge LEVEL finds 'copy the previous holding exactly over a range' hard to represent."
+  },
+  "changes_from_attempt_1": {
+    "output_mode": "trade: new hedge = previous holding + network output, so 'no trade' means output zero",
+    "epochs": "80 (was 40), because trade mode trains more slowly"
+  },
+  "unchanged": [
+    "lambda 1.0",
+    "costs 5, 10, 20, 50bp",
+    "training paths: seed 42, 100,000",
+    "validation paths: seed 43, 50,000",
+    "network initialisation seed 42",
+    "network: 2 hidden layers of 64, ReLU",
+    "Adam, learning rate 1e-3, batches of 1,024",
+    "no-trade tolerance |trade| < 0.005",
+    "probe at F = 95, 100, 105 with 20 days left",
+    "gate evaluated on validation paths; test paths untouched"
+  ],
+  "gate_criteria_unchanged": [
+    "(1) Band half-width at 10, 20 and 50bp (F=100, 20 days left) is more than 2x the control's",
+    "(2) Band half-width rises from 10 to 20 to 50bp",
+    "(3) At least 95% of out-of-band trades point back towards the band",
+    "(4) Hysteresis slope at every cost level exceeds the control's"
+  ],
+  "stricter_control": "The control half-width is the LARGER of (a) the Phase 1 level-mode zero-cost network and (b) a new trade-mode zero-cost network trained with the attempt 2 settings. Criterion 4's slopes must exceed BOTH controls. This only makes the gate harder: it rules out a band that trade mode would produce even when trading is free.",
+  "training_failure_rule": "If a trade-mode network's best validation entropic risk is more than 5% worse than attempt 1's at the same cost, that cost level is reported as a training failure, not as evidence about band shape.",
+  "reporting_commitment": "Both attempts are reported in the README whatever the outcome. No third attempt without a new, separately declared change."
+}
