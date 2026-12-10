@@ -1,8 +1,10 @@
 # File: src/pricing.py — replace entire file
 """
-Black-76 pricing and Greeks for European options on futures.
+Option pricing for European options on futures.
 
-All functions accept single numbers or NumPy arrays (vectorised).
+Black-76 (Phases 0-2): price, delta, gamma, vega, theta. All accept numbers or NumPy arrays.
+Heston (Phase 3): semi-closed-form price via the characteristic function.
+
 Inputs:
     F      futures price
     K      strike
@@ -13,6 +15,7 @@ Inputs:
 """
 
 import numpy as np
+from scipy.integrate import quad
 from scipy.stats import norm
 
 
@@ -82,26 +85,80 @@ def black76_theta(F, K, T, r, sigma, option_type="call", days_per_year=252):
     return theta_per_year / days_per_year
 
 
+# ---------------------------------------------------------------------------
+# Heston (Phase 3)
+# ---------------------------------------------------------------------------
+
+def heston_char_func(u, T, v0, kappa, theta, xi, rho):
+    """
+    Characteristic function of ln(F_T / F_0) under Heston with a driftless futures price:
+        E[exp(i u ln(F_T / F_0))]
+    Written in the "little Heston trap" form (Albrecher et al. 2007), which avoids the
+    complex-logarithm branch jumps of the original 1993 formula.
+    """
+    iu = 1j * u
+    b = kappa - rho * xi * iu
+    d = np.sqrt(b * b + xi**2 * (iu + u * u))
+    g = (b - d) / (b + d)
+    e = np.exp(-d * T)
+    C = kappa * theta / xi**2 * ((b - d) * T - 2.0 * np.log((1.0 - g * e) / (1.0 - g)))
+    D = (b - d) / xi**2 * (1.0 - e) / (1.0 - g * e)
+    return np.exp(C + D * v0)
+
+
+def heston_price(F, K, T, r, v0, kappa, theta, xi, rho, option_type="call"):
+    """
+    Heston price of a European option on a future:  call = exp(-rT) * (F * P1 - K * P2)
+    P2: probability of finishing in the money; P1: the same, weighted by the futures price.
+    Both come from integrating the characteristic function (Fourier inversion).
+    The put follows from put-call parity, which is model-free.
+    """
+    _check_option_type(option_type)
+    k = np.log(K / F)
+
+    def integrand_p1(u):
+        return np.real(np.exp(-1j * u * k) * heston_char_func(u - 1j, T, v0, kappa, theta, xi, rho) / (1j * u))
+
+    def integrand_p2(u):
+        return np.real(np.exp(-1j * u * k) * heston_char_func(u, T, v0, kappa, theta, xi, rho) / (1j * u))
+
+    P1 = 0.5 + quad(integrand_p1, 1e-8, 500.0, limit=500)[0] / np.pi
+    P2 = 0.5 + quad(integrand_p2, 1e-8, 500.0, limit=500)[0] / np.pi
+    call = np.exp(-r * T) * (F * P1 - K * P2)
+    if option_type == "call":
+        return float(call)
+    return float(call - np.exp(-r * T) * (F - K))
+
+
 if __name__ == "__main__":
-    # Quick self-check, run only when this file is run directly.
+    # Self-check of the Heston formula: Black-76 limit, agreement with Monte Carlo, and the smile.
+    from src.simulate import simulate_heston_paths, implied_vol_black76
 
-    # 1) Textbook example: Hull, Black's model on a futures option.
-    #    F = K = 20, r = 9%, T = 4 months, vol = 25%. Hull reports 1.12 (rounded).
-    F, K, T, r, sigma = 20.0, 20.0, 4.0 / 12.0, 0.09, 0.25
-    call = float(black76_price(F, K, T, r, sigma, "call"))
-    put = float(black76_price(F, K, T, r, sigma, "put"))
-    print("Hull example")
-    print(f"  call = {call:.4f}   put = {put:.4f}   (Hull: 1.12)")
+    F0, T = 100.0, 30 / 252
+    v0, kappa, theta, xi = 0.09, 2.0, 0.09, 0.5
+    strikes = (90.0, 100.0, 110.0)
 
-    # 2) Put-call parity: C - P should equal exp(-rT) * (F - K) exactly.
-    parity_gap = (call - put) - np.exp(-r * T) * (F - K)
-    print(f"  put-call parity gap = {parity_gap:.2e}   (should be ~1e-16)")
+    # 1) With almost no vol of vol and v0 = theta, Heston must collapse to Black-76 at sqrt(theta)
+    print("1) Limit test: vol of vol 0.01, v0 = theta = 0.09 -> should match Black-76 at 30%")
+    for K in strikes:
+        h = heston_price(F0, K, T, 0.0, v0, kappa, theta, 0.01, -0.5)
+        b = float(black76_price(F0, K, T, 0.0, 0.30))
+        print(f"   K = {K:>5.0f}: Heston {h:.5f}  Black-76 {b:.5f}  gap {abs(h - b):.1e}")
 
-    # 3) Project baseline: ATM call, F = K = 100, 30 trading days, 30% vol, r = 0.
-    F, K, T, r, sigma = 100.0, 100.0, 30 / 252, 0.0, 0.30
-    print("\nBaseline ATM call (F=K=100, 30 trading days, 30% vol, r=0)")
-    print(f"  price = {float(black76_price(F, K, T, r, sigma)):.4f}")
-    print(f"  delta = {float(black76_delta(F, K, T, r, sigma)):.4f}")
-    print(f"  gamma = {float(black76_gamma(F, K, T, r, sigma)):.4f}")
-    print(f"  vega  = {float(black76_vega(F, K, T, r, sigma)):.4f}  per vol point")
-    print(f"  theta = {float(black76_theta(F, K, T, r, sigma)):.4f}  per trading day")
+    # 2) Closed form vs Monte Carlo (200,000 paths, 8 substeps a day), both correlations
+    print("\n2) Closed form vs Monte Carlo (z = gap in standard errors)")
+    for rho in (-0.5, 0.3):
+        paths, _ = simulate_heston_paths(F0, v0, kappa, theta, xi, rho, T, 30, 200_000)
+        F_T = paths[:, -1]
+        for K in strikes:
+            payoff = np.maximum(F_T - K, 0.0)
+            mc, se = payoff.mean(), payoff.std(ddof=1) / np.sqrt(len(payoff))
+            cf = heston_price(F0, K, T, 0.0, v0, kappa, theta, xi, rho)
+            print(f"   rho {rho:+.1f}, K = {K:>5.0f}: closed form {cf:.4f}  MC {mc:.4f} +/- {se:.4f}  z = {(mc - cf) / se:+.2f}")
+
+    # 3) The closed form's own smile
+    print("\n3) Implied vol smile from the closed form")
+    for rho in (-0.5, 0.3):
+        vols = [implied_vol_black76(heston_price(F0, K, T, 0.0, v0, kappa, theta, xi, rho), F0, K, T, 0.0)
+                for K in (90.0, 95.0, 100.0, 105.0, 110.0)]
+        print(f"   rho {rho:+.1f}: " + "  ".join(f"K{K:.0f} {v:.2%}" for K, v in zip((90, 95, 100, 105, 110), vols)))
