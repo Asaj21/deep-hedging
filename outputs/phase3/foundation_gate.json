@@ -1,0 +1,21 @@
+{
+  "phase": 3,
+  "test": "Heston Monte Carlo (8 substeps/day, full truncation) vs closed form",
+  "heston": {
+    "v0": 0.09,
+    "kappa": 2.0,
+    "theta": 0.09,
+    "xi": 0.5
+  },
+  "rhos": [
+    -0.5,
+    0.3
+  ],
+  "n_tests": 36,
+  "paths_per_simulation": 200000,
+  "max_abs_z": 2.3970264631767355,
+  "z_threshold": 3.635188198352059,
+  "family_alpha": 0.01,
+  "pass": true,
+  "timestamp_utc": "2026-12-10T14:08:05+00:00"
+}

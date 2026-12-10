@@ -1,0 +1,69 @@
+{
+  "phase": 3,
+  "written_before_training": true,
+  "timestamp_utc": "2026-12-10T14:09:20+00:00",
+  "foundation_gate": {
+    "pass": true,
+    "max_abs_z": 2.3970264631767355,
+    "z_threshold": 3.635188198352059
+  },
+  "model": {
+    "dynamics": "Heston stochastic volatility, driftless futures, 8 substeps per trading day, full truncation",
+    "v0": 0.09,
+    "theta": 0.09,
+    "kappa": 2.0,
+    "xi": 0.5,
+    "rho_main": -0.5,
+    "rho_robustness": 0.3,
+    "role_of_rho_runs": "rho = -0.5 (metals-like) decides the gate; rho = +0.3 (supply-shock, oil/gas-like) is a declared robustness check, evaluated against the same criteria and reported in full, but not gating"
+  },
+  "option_and_costs": {
+    "F0": 100.0,
+    "K": 100.0,
+    "T_trading_days": 30,
+    "rebalancing": "daily",
+    "costs_bp": [
+      0,
+      5,
+      10,
+      20,
+      50
+    ],
+    "lambda": 1.0
+  },
+  "paths_per_rho": {
+    "train": "100,000, seed 42",
+    "validation": "50,000, seed 43",
+    "test": "50,000, seed 44, used once per rho"
+  },
+  "network": {
+    "output": "trade (new hedge = previous holding + output), the Phase 2 primary design",
+    "architecture": "2 hidden layers of 64, ReLU, weights shared across dates",
+    "state": [
+      "log-moneyness ln(F/K)",
+      "fraction of maturity remaining",
+      "previous holding",
+      "current variance v_t divided by theta (scaled to order 1)"
+    ],
+    "training": "Adam, learning rate 1e-3, batches of 1,024, 80 epochs, best validation epoch kept",
+    "one_network_per": "cost level and rho, trained from scratch on identical paths"
+  },
+  "premium": "Heston closed-form price (fair under the model; cash invariance means it shifts mean P&L only)",
+  "benchmarks": {
+    "volatility_used": "TRUE current volatility sigma_t = sqrt(max(v_t, 0.01^2)) on every date (1% floor)",
+    "list": [
+      "no hedge",
+      "Black-76 delta at sigma_t",
+      "Leland at sigma_t",
+      "Whalley-Wilmott textbook band at sigma_t",
+      "Whalley-Wilmott calibrated band at sigma_t (scale re-chosen per cost and rho on Heston validation paths, grid 0 to 1 as in Phase 2, saved before any test evaluation)"
+    ],
+    "secondary_reference": "Black-76 delta at a constant 30% (a desk ignoring moving volatility)"
+  },
+  "gate_criteria": [
+    "(1) Zero cost: network entropic risk no worse than Black-76 delta at sigma_t on test paths: the paired-bootstrap 95% interval for (network - delta) has upper end <= 0. A win is allowed (the market is incomplete) and will be explained.",
+    "(2) Costs: network entropic risk below calibrated Whalley-Wilmott at sigma_t at at least 3 of the 4 cost levels, each with a paired-bootstrap 95% interval excluding zero.",
+    "(3) Hysteresis: the slope of (hedge - delta) on (previous holding - delta), measured on validation paths, rises with cost from 5 to 50bp."
+  ],
+  "reporting_commitment": "Both rho runs are reported in full whatever the outcome. No change to the design or criteria after any Heston training result is seen."
+}
