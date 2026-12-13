@@ -1,14 +1,16 @@
 # Deep Hedging under Transaction Costs
 
-A neural network that learns an option hedging policy directly from simulated paths, instead of computing a delta from a pricing model. It is evaluated against standard hedging strategies once proportional transaction costs and discrete rebalancing are included.
+A neural network that learns an option hedging policy directly from simulated paths, instead of computing a delta from a pricing model. It is evaluated against standard hedging strategies once proportional transaction costs, discrete rebalancing and stochastic volatility are included.
 
 Based on Buehler, Gonon, Teichmann and Wood, "Deep Hedging", Quantitative Finance 19(8), 2019 (arXiv:1802.03042), following the experiment design of Sections 5.2 and 5.3, with an extension to commodity average price options.
 
 Author: Ayushmaan (Nonu) Jerath
 
-## Headline result (Phase 2, GBM, daily rebalancing, proportional costs)
+## Headline results
 
-On 50,000 untouched test paths, the network's hedge of a short at-the-money call had significantly lower risk than a Whalley-Wilmott no-trade band calibrated to daily rebalancing, at every cost level from 5 to 50bp: entropic risk 2-4% lower and CVaR 99% 9-11% lower (paired bootstrap, 95% confidence intervals excluding zero). It pays slightly more in transaction costs to obtain a thinner loss tail, and it learned a soft band (partial adjustment) rather than the textbook hard no-trade band. At zero cost it ties Black-76 delta on the risk measure it was trained on, as it should.
+Phase 2 (GBM, daily rebalancing, proportional costs). On 50,000 untouched test paths, the network's hedge of a short at-the-money call had significantly lower risk than a Whalley-Wilmott no-trade band calibrated to daily rebalancing, at every cost level from 5 to 50bp: entropic risk 2-4% lower and CVaR 99% 9-11% lower (paired bootstrap, 95% confidence intervals excluding zero). It pays slightly more in transaction costs to obtain a thinner loss tail, and it learned a soft band (partial adjustment) rather than the textbook hard no-trade band. At zero cost it ties Black-76 delta on the risk measure it was trained on, as it should.
+
+Phase 3 (Heston stochastic volatility; benchmarks given the true current volatility). With futures as the only hedge, volatility risk cannot be hedged, so Black-76 delta is no longer optimal even at zero cost. The network beat it by about 7% at zero cost and beat a re-calibrated Whalley-Wilmott band at every cost level, in both a metals-like regime (price-vol correlation -0.5) and an energy-like regime (+0.3), all significant. It learned a skew-adjusted delta: below Black-76 delta in the put-skew regime and above it in the call-skew regime, matching minimum-variance theory in sign and at 40-75% of its size.
 
 ## The problem
 
@@ -18,7 +20,7 @@ PnL = premium - payoff + sum over t of delta_t * (F_{t+1} - F_t) - sum over t of
 
 With no costs and continuous trading, the Black-76 delta is the optimal hedge. With proportional costs c > 0, every rebalance costs money. The optimal policy then trades less, leaving a band of holdings it is content to keep. The question is whether a network can learn that policy without being told its form.
 
-Headline claims are always stated with their frictions. At zero transaction cost the network cannot and should not beat the Black-76 delta hedge.
+Headline claims are always stated with their frictions. In a complete market at zero transaction cost the network cannot and should not beat the Black-76 delta hedge; under stochastic volatility, where the market is incomplete, it can.
 
 ## Design choices
 
@@ -28,7 +30,7 @@ Headline claims are always stated with their frictions. At zero transaction cost
 
 3. Reported risk metrics: CVaR at 95% and 99% of the hedged loss, alongside mean and standard deviation of P&L, turnover and the share of days with a trade. Training uses the entropic measure; reporting uses what a risk manager reads. Differences between strategies are only claimed when a paired bootstrap 95% confidence interval excludes zero.
 
-4. Network state: log-moneyness, fraction of maturity remaining, current holding delta_{t-1}, and (under stochastic volatility) current variance. The current holding is essential: without it the network cannot know what a trade would cost, and no-trade behaviour cannot emerge. It is included from Phase 1 so the architecture is identical across phases.
+4. Network state: log-moneyness, fraction of maturity remaining, current holding delta_{t-1}, and (under stochastic volatility) current variance divided by its long-run level. The current holding is essential: without it the network cannot know what a trade would cost, and no-trade behaviour cannot emerge. It is included from Phase 1 so the architecture is identical across phases.
 
 5. Network: feedforward, 2 hidden layers of 64 units, ReLU, weights shared across time steps, unconstrained output (nothing call-specific is built in). Adam optimiser, learning rate 1e-3, batches of 1,024 paths, 100,000 training paths.
 
@@ -38,19 +40,21 @@ Headline claims are always stated with their frictions. At zero transaction cost
 
 8. Transaction costs are charged on the opening trade at day 0 and on unwinding the hedge at expiry, identically for every strategy. This is the conservative choice; physical settlement into offsetting futures would remove the unwind cost on in-the-money paths.
 
-9. Futures paths are simulated exactly in log space, F_{t+1} = F_t * exp(-0.5 sigma^2 dt + sigma sqrt(dt) Z), rather than by an Euler step: no discretisation bias and no negative prices.
+9. Futures paths are simulated exactly in log space under GBM, F_{t+1} = F_t * exp(-0.5 sigma^2 dt + sigma sqrt(dt) Z), rather than by an Euler step: no discretisation bias and no negative prices. Under Heston, prices use a log-Euler step and variance a full-truncation Euler step, with 8 substeps per trading day, validated against Heston's closed-form price.
 
 10. Three separate path sets with separate seeds. Training paths fit the weights; validation paths choose the best epoch and calibrate benchmark parameters (so they are slightly used by both sides); a test set, touched once per experiment, produces every reported number. Strategies are always compared on the identical test paths.
 
 11. The strongest available benchmark. The textbook Whalley-Wilmott band assumes continuous monitoring; under daily rebalancing the hedge already drifts between dates, so the textbook band is too wide and loses to plain daily delta at low costs. The band width is therefore scaled per cost level, with the scale chosen on validation paths before any test evaluation. Both the calibrated and textbook bands are reported.
 
-12. Network output. In Phase 1 the network outputs the hedge level. In Phase 2 the primary network outputs the trade (new hedge = previous holding + output), so that not trading means outputting zero; it was chosen over the level-output network because it scored better on validation at every cost, before the test set was used. Both are reported.
+12. Network output. In Phase 1 the network outputs the hedge level. From Phase 2 the primary network outputs the trade (new hedge = previous holding + output), so that not trading means outputting zero; it was chosen over the level-output network because it scored better on validation at every cost, before the test set was used. Both are reported in Phase 2.
+
+13. Under stochastic volatility every benchmark is computed at the true current volatility on each date (1% floor), not a fixed 30%: the strongest version. A constant-30% delta is reported as a reference for a desk that ignores moving volatility. This flatters the benchmarks relative to practice, where volatility must be estimated; the network is given the same true variance.
 
 ## Baseline parameters (fixed)
 
 - Underlying: futures, F0 = 100
 - Option: European call, K = 100 (at-the-money)
-- Volatility: 30% annualised
+- Volatility: 30% annualised (GBM); Heston with v0 = theta = 0.09, kappa = 2, xi = 0.5
 - Maturity: 30 trading days, rebalanced daily (252 trading days per year)
 - Transaction cost grid: c in {0, 5, 10, 20, 50} basis points of notional per unit traded, one way
 - lambda = 1.0, frozen at the end of Phase 1, before any Phase 2 training
@@ -119,7 +123,17 @@ Phase 2 result: gate PARTIAL - hysteresis emerged; a hard no-trade band did not.
 - At zero cost the network's loss tail is already thinner than delta's (CVaR 95% 1.42 against 1.51), so part of the low-cost advantage is tail-shaping rather than cost management; the cost-specific advantage shows in the gap growing with cost. All results are under GBM with the benchmarks given the true volatility.
 - Records: outputs/phase2/ (config.json, ww_band_scales.json, ww_band_scale_sweep.csv, attempt-1 and attempt-2 networks, histories, gate records and charts, attempt2_preregistration.json, phase2_test_results.csv, phase2_test_bootstrap.csv, phase2_test_comparison.png) and outputs/results_log.csv.
 
-Phase 3 - Stochastic volatility (Heston). Gate: results hold qualitatively.
+Phase 3 - Stochastic volatility (Heston). Heston with v0 = theta = 0.09 (30% vol), kappa = 2, xi = 0.5 (Feller condition satisfied); price-vol correlation rho = -0.5 (metals-like put skew) decides the gate, rho = +0.3 (energy-like call skew) is a declared robustness check against the same criteria. Network as in Phase 2 plus current variance in the state; one network per cost and rho; all benchmarks at the true current volatility, with the Whalley-Wilmott band re-calibrated per cost and rho on Heston validation paths.
+Foundation gate: Heston Monte Carlo against the closed-form (characteristic-function) price, 36 tests with independent seeds, Bonferroni threshold 3.64 standard errors.
+Gate (pre-registered and pushed before training; the training cell refused to run otherwise): (1) at zero cost, network entropic risk no worse than delta at the true volatility (upper end of the bootstrap interval <= 0); (2) network below calibrated Whalley-Wilmott at 3 or more of the 4 cost levels, with intervals excluding zero; (3) hysteresis slope rising with cost.
+
+Phase 3 result: PASSED; robustness run also passes.
+- Foundation gate: max deviation 2.40 standard errors against 3.64; none beyond 3.
+- Knowing today's volatility is worth 28-35% of risk at zero cost (delta at the true vol against delta at a constant 30%), and unhedgeable volatility risk roughly doubles hedged risk relative to GBM.
+- Test verdict (seed 44, 50,000 paths per rho), network minus benchmark in entropic risk: rho = -0.5: -0.037 at zero cost against delta, then -0.036, -0.035, -0.042 and -0.079 at 5, 10, 20 and 50bp against calibrated Whalley-Wilmott; rho = +0.3: -0.033, then -0.037, -0.046, -0.060 and -0.144. All intervals exclude zero. CVaR 99% is lower by 0.17-0.52. Hysteresis slopes rise with cost (rho = -0.5: 0.28, 0.29, 0.41, 0.55).
+- Mechanism: at zero cost the network holds less than delta at rho = -0.5 (at the money -0.022) and more at rho = +0.3 (+0.026): a skew-adjusted delta, matching the sign of the minimum-variance correction and 40-75% of its size, shrinking at high volatility as theory predicts. Away from the money this shift is superimposed on the flattening seen under GBM.
+- Caveats: at low cost most of the advantage is handling volatility risk rather than cost management; the network still pays slightly more in costs than Whalley-Wilmott; both the network and the benchmarks are given the true current variance, which a desk must estimate; robustness was tested across rho only; under Heston the hysteresis slope is inflated by a persistent volatility-driven offset, so its rise with cost is meaningful but its level is not pure hysteresis.
+- Records: outputs/phase3/ (foundation_gate.json, foundation_gate_tests.csv, preregistration.json, ww_band_scales_heston.json, sweep and reference CSVs, ten networks and histories, training_summary_heston.csv, phase3_test_results.csv, phase3_test_bootstrap.csv, gate_results.json, phase3_test_comparison.png) and outputs/results_log.csv.
 
 Phase 4 - Commodity extension: average price option. State adds running average, fraction of fixings elapsed, and locked exposure. Benchmark delta from a moment-matching approximation (Turnbull-Wakeman / Levy), since Black-76 does not price average price options. Gate: the hedge unwinds on a sensible schedule through the pricing month.
 
@@ -133,19 +147,20 @@ Phase 6 - Write-up and charts.
 - Every experiment run writes a record (config.json or gate_results.json) next to its outputs in outputs/, recording parameters, seeds and library versions.
 - Every result is also appended to outputs/results_log.csv, one row per run and strategy; re-running a notebook replaces its rows rather than duplicating them.
 - Validation and test paths are generated with different seeds from training paths and are never used for training; the test set is not used for model selection.
+- Gates from Phase 2 attempt 2 onwards are pre-registered and pushed to GitHub before training.
 - Every notebook is restarted and run top to bottom before its results are trusted or committed, so no result depends on hidden state from deleted or out-of-order cells.
 - Exact package versions are pinned in requirements.txt.
 
 ## Repository structure
 
 - notebooks/ - one notebook per phase, 01 to 06
-- src/pricing.py - Black-76 prices and Greeks; later the average price option approximation
-- src/simulate.py - path simulation (GBM, later Heston) and Monte Carlo pricing
-- src/hedging.py - P&L accounting, the hedging network (level or trade output), risk measures and the training loop
+- src/pricing.py - Black-76 prices and Greeks; Heston closed-form price; later the average price option approximation
+- src/simulate.py - path simulation (GBM and Heston), Monte Carlo pricing and implied volatility
+- src/hedging.py - P&L accounting, the hedging network (level or trade output, optional extra state), risk measures and the training loop
 - src/benchmarks.py - delta, Whalley-Wilmott (with band scaling) and Leland hedges, and trading statistics
 - src/results.py - the run log
 - outputs/ - charts, saved models, each run's record, and results_log.csv
 
 ## Status
 
-Phase 2 complete (gate partial). Phase 3 next.
+Phase 3 complete (gate passed). Phase 4 next.

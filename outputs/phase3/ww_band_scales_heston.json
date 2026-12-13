@@ -1,0 +1,28 @@
+{
+  "chosen_scale_by_rho_and_cost_bp": {
+    "-0.5": {
+      "5": 0.375,
+      "10": 0.375,
+      "20": 0.5,
+      "50": 0.5
+    },
+    "0.3": {
+      "5": 0.375,
+      "10": 0.375,
+      "20": 0.5,
+      "50": 0.5
+    }
+  },
+  "grid": [
+    0.0,
+    0.125,
+    0.25,
+    0.375,
+    0.5,
+    0.75,
+    1.0
+  ],
+  "vol_used": "true current vol, 1% floor",
+  "chosen_on": "Heston validation paths, seed 43, 50,000 per rho",
+  "timestamp_utc": "2026-12-10T14:12:53+00:00"
+}

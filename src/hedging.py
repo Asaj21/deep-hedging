@@ -7,7 +7,8 @@ hedge_pnl_torch()  identical accounting in PyTorch, so autodiff can trace throug
 HedgeNet           the neural network: state -> raw output, same weights every day
 policy_hedge()     turns the raw output into a hedge: "level" (output IS the hedge) or
                    "trade" (hedge = previous holding + output, so "no trade" = output zero)
-run_network()      rolls the policy through time along each path, returns holdings and P&L
+run_network()      rolls the policy through time along each path, returns holdings and P&L.
+                   Optional extra_features (e.g. current variance under Heston) are added to the state.
 entropic_risk()    training loss: (1/lambda) * log E[exp(-lambda * PnL)]
 cvar()             reporting metric: average loss in the worst (1 - alpha) of outcomes
 train_network()    the training loop: Adam on the entropic risk, best-validation weights kept
@@ -20,8 +21,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from src.pricing import black76_price, black76_delta
-from src.simulate import SEED, simulate_gbm_paths
+from src.pricing import black76_price
+from src.simulate import SEED, simulate_gbm_paths, simulate_heston_paths
 
 
 # ---------------------------------------------------------------------------
@@ -86,7 +87,8 @@ class HedgeNet(nn.Module):
     """
     Feedforward network: state -> one raw number.
 
-    State (n_features = 3): log-moneyness ln(F/K), fraction of maturity remaining, previous holding.
+    Base state (3 features): log-moneyness ln(F/K), fraction of maturity remaining, previous holding.
+    Extra features (e.g. current variance / theta under Heston) are appended, so n_features = 3 + extras.
     The same weights are used on every rebalancing date; time enters only through the state.
     The output is unconstrained (no squashing), so nothing call-specific is built in.
     What the raw number MEANS is decided by policy_hedge(): a hedge level, or a trade.
@@ -121,11 +123,14 @@ def policy_hedge(net, state, previous, output_mode="level"):
     raise ValueError(f"output_mode must be 'level' or 'trade', got {output_mode!r}")
 
 
-def run_network(net, paths, K, T, payoff, cost=0.0, premium=0.0, liquidate_at_expiry=True, output_mode="level"):
+def run_network(net, paths, K, T, payoff, cost=0.0, premium=0.0, liquidate_at_expiry=True,
+                output_mode="level", extra_features=None):
     """
     Roll the policy forward through time along every path at once.
 
-    paths  tensor (n_paths, n_steps + 1)
+    paths           tensor (n_paths, n_steps + 1)
+    extra_features  optional tensor (n_paths, n_steps, n_extra): extra state on each rebalancing date,
+                    e.g. current variance / theta under Heston. None = the original 3-feature state.
     Returns (holdings tensor (n_paths, n_steps), P&L tensor (n_paths,)).
     At each date the network sees today's state, including what it currently holds,
     and the policy sets the new hedge. That hedge becomes 'previous holding' on the next date.
@@ -138,6 +143,8 @@ def run_network(net, paths, K, T, payoff, cost=0.0, premium=0.0, liquidate_at_ex
         log_moneyness = torch.log(paths[:, t] / K)
         time_left = torch.full_like(previous, (n_steps - t) / n_steps)   # 1 at inception, 1/n_steps on the last date
         state = torch.stack([log_moneyness, time_left, previous], dim=1)
+        if extra_features is not None:
+            state = torch.cat([state, extra_features[:, t, :]], dim=1)
         hedge = policy_hedge(net, state, previous, output_mode)
         holdings.append(hedge)
         previous = hedge
@@ -179,11 +186,13 @@ def call_payoff_torch(paths, K):
 
 
 def train_network(net, train_paths, val_paths, K, T, premium, lam, cost=0.0,
-                  epochs=50, batch_size=1024, lr=1e-3, seed=SEED, print_every=5, output_mode="level"):
+                  epochs=50, batch_size=1024, lr=1e-3, seed=SEED, print_every=5, output_mode="level",
+                  train_extra=None, val_extra=None):
     """
     Train the network to minimise the entropic risk of the hedged short-call P&L.
 
     train_paths, val_paths  arrays (n_paths, n_steps + 1), generated with DIFFERENT seeds
+    train_extra, val_extra  optional arrays (n_paths, n_steps, n_extra) of extra state features
     Each step: run the policy on a batch -> P&L -> entropic risk -> gradients -> Adam update.
     After each epoch the network is scored on the validation paths it never trains on.
     The weights from the epoch with the best validation score are restored at the end.
@@ -192,6 +201,8 @@ def train_network(net, train_paths, val_paths, K, T, premium, lam, cost=0.0,
     torch.manual_seed(seed)
     train_paths = torch.as_tensor(train_paths, dtype=torch.float32)
     val_paths = torch.as_tensor(val_paths, dtype=torch.float32)
+    train_extra = None if train_extra is None else torch.as_tensor(train_extra, dtype=torch.float32)
+    val_extra = None if val_extra is None else torch.as_tensor(val_extra, dtype=torch.float32)
     train_payoff = call_payoff_torch(train_paths, K)
     val_payoff = call_payoff_torch(val_paths, K)
 
@@ -206,8 +217,9 @@ def train_network(net, train_paths, val_paths, K, T, premium, lam, cost=0.0,
         batch_losses = []
         for start in range(0, n_train, batch_size):
             idx = order[start:start + batch_size]
+            batch_extra = None if train_extra is None else train_extra[idx]
             _, pnl = run_network(net, train_paths[idx], K, T, train_payoff[idx], cost, premium,
-                                 output_mode=output_mode)
+                                 output_mode=output_mode, extra_features=batch_extra)
             loss = entropic_risk(pnl, lam)
             optimiser.zero_grad()                        # clear last step's gradients
             loss.backward()                              # backpropagation: gradient for every weight
@@ -216,7 +228,8 @@ def train_network(net, train_paths, val_paths, K, T, premium, lam, cost=0.0,
 
         net.eval()
         with torch.no_grad():                            # scoring only, no learning on validation paths
-            _, val_pnl = run_network(net, val_paths, K, T, val_payoff, cost, premium, output_mode=output_mode)
+            _, val_pnl = run_network(net, val_paths, K, T, val_payoff, cost, premium,
+                                     output_mode=output_mode, extra_features=val_extra)
             val_loss = entropic_risk(val_pnl, lam).item()
         train_loss = float(np.mean(batch_losses))
         history.append({"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss})
@@ -232,32 +245,41 @@ def train_network(net, train_paths, val_paths, K, T, premium, lam, cost=0.0,
 
 
 if __name__ == "__main__":
-    # Self-check of trade mode: (1) "output zero" really means "never trade"; (2) it trains under costs.
-    F0, K, T, r, sigma = 100.0, 100.0, 30 / 252, 0.0, 0.30
-    n_steps, lam, cost = 30, 1.0, 0.001
-    premium = float(black76_price(F0, K, T, r, sigma, "call"))
-    train_paths = simulate_gbm_paths(F0, sigma, T, n_steps, n_paths=20_000, seed=SEED)
-    val_paths = simulate_gbm_paths(F0, sigma, T, n_steps, n_paths=5_000, seed=SEED + 1)
+    # Self-check: (1) no extra features = unchanged behaviour; (2) training works with the variance input.
+    import json
+    from pathlib import Path
 
-    # (1) A network whose final layer is zero always outputs zero
-    torch.manual_seed(SEED)
-    net_zero = HedgeNet()
-    with torch.no_grad():
-        net_zero.layers[-1].weight.zero_()
-        net_zero.layers[-1].bias.zero_()
-    paths_t = torch.tensor(val_paths, dtype=torch.float32)
-    payoff_t = call_payoff_torch(paths_t, K)
-    with torch.no_grad():
-        hold_level, _ = run_network(net_zero, paths_t, K, T, payoff_t, cost, premium, output_mode="level")
-        hold_trade, _ = run_network(net_zero, paths_t, K, T, payoff_t, cost, premium, output_mode="trade")
-    print("(1) Zero-output network")
-    print(f"    level mode: max |holding| = {hold_level.abs().max().item():.1e}   (hedge level stuck at 0)")
-    print(f"    trade mode: max |holding| = {hold_trade.abs().max().item():.1e}   (never trades, so holding stays 0)")
-    print("    In level mode 'output 0' means 'hold zero'; in trade mode it means 'keep what you have'.")
+    from src.pricing import heston_price
 
-    # (2) Short training in trade mode at 10bp
-    print(f"\n(2) Trade mode, {cost * 1e4:.0f}bp, 20,000 paths, 10 epochs:")
+    project_root = Path(__file__).resolve().parent.parent
+    out_dir2 = project_root / "outputs" / "phase2"
+    with open(out_dir2 / "config.json") as f:
+        c2 = json.load(f)
+
+    # (1) Backward compatibility: re-score the Phase 2 trade-mode 10bp network on the Phase 2 validation paths
+    premium2 = float(black76_price(c2["F0"], c2["K"], c2["T"], c2["r"], c2["sigma"], "call"))
+    val_paths2 = simulate_gbm_paths(c2["F0"], c2["sigma"], c2["T"], c2["n_steps"], c2["n_val"], seed=c2["seed_val"])
+    net10 = HedgeNet(n_features=3, hidden=c2["hidden"], n_layers=c2["n_layers"])
+    net10.load_state_dict(torch.load(out_dir2 / "hedge_net_trade_10bp.pt"))
+    net10.eval()
+    val_t = torch.tensor(val_paths2, dtype=torch.float32)
+    with torch.no_grad():
+        _, pnl = run_network(net10, val_t, c2["K"], c2["T"], call_payoff_torch(val_t, c2["K"]),
+                             cost=0.001, premium=premium2, output_mode="trade")
+    print(f"(1) Phase 2 trade-mode 10bp network, validation entropic risk: {entropic_risk(pnl, c2['lam']).item():.4f}"
+          f"   (recorded in Phase 2: 0.4916)")
+
+    # (2) Short Heston training run with the 4th input, current variance / theta (a check, not a result)
+    HESTON = {"v0": 0.09, "kappa": 2.0, "theta": 0.09, "xi": 0.5}
+    rho, F0, K, T, n_steps, cost, lam = -0.5, 100.0, 100.0, 30 / 252, 30, 0.001, 1.0
+    premium_h = heston_price(F0, K, T, 0.0, rho=rho, **HESTON)
+    tr_p, tr_v = simulate_heston_paths(F0=F0, rho=rho, T=T, n_steps=n_steps, n_paths=20_000, seed=SEED, **HESTON)
+    va_p, va_v = simulate_heston_paths(F0=F0, rho=rho, T=T, n_steps=n_steps, n_paths=5_000, seed=SEED + 1, **HESTON)
+    tr_extra = (tr_v[:, :-1] / HESTON["theta"])[:, :, None]       # variance on each rebalancing date, scaled
+    va_extra = (va_v[:, :-1] / HESTON["theta"])[:, :, None]
+    print(f"\n(2) Heston (rho {rho}), {cost * 1e4:.0f}bp, premium {premium_h:.4f}, 4-input network, "
+          f"20,000 paths, 10 epochs:")
     torch.manual_seed(SEED)
-    net_trade = HedgeNet()
-    train_network(net_trade, train_paths, val_paths, K, T, premium, lam, cost=cost,
-                  epochs=10, batch_size=1024, lr=1e-3, print_every=2, output_mode="trade")
+    net_h = HedgeNet(n_features=4)
+    train_network(net_h, tr_p, va_p, K, T, premium_h, lam, cost=cost, epochs=10, batch_size=1024, lr=1e-3,
+                  print_every=2, output_mode="trade", train_extra=tr_extra, val_extra=va_extra)

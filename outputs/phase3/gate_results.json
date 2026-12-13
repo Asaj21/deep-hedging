@@ -1,0 +1,37 @@
+{
+  "phase": 3,
+  "gate_decided_by_rho": -0.5,
+  "results_by_rho": {
+    "-0.5": {
+      "criterion_1": true,
+      "criterion_2": true,
+      "cost_wins_of_4": 4,
+      "criterion_3": true,
+      "hysteresis_slopes": {
+        "0": 0.15125122728584142,
+        "5": 0.27799379320304046,
+        "10": 0.29432170720633993,
+        "20": 0.4094456177570195,
+        "50": 0.549062606004541
+      },
+      "pass": true
+    },
+    "0.3": {
+      "criterion_1": true,
+      "criterion_2": true,
+      "cost_wins_of_4": 4,
+      "criterion_3": true,
+      "hysteresis_slopes": {
+        "0": 0.22524474145378964,
+        "5": 0.2769680761750597,
+        "10": 0.35417688013253196,
+        "20": 0.44706419746873677,
+        "50": 0.6131147462187495
+      },
+      "pass": true
+    }
+  },
+  "phase3_pass": true,
+  "evaluated_on": "test paths, seed 44, 50,000 per rho (first and only use); slopes on validation",
+  "timestamp_utc": "2026-12-11T05:38:17+00:00"
+}
