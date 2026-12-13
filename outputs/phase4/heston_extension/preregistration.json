@@ -1,0 +1,68 @@
+{
+  "phase": "4 extension",
+  "written_before_any_work_on_it": true,
+  "timestamp_utc": "2026-12-13T10:52:57+00:00",
+  "context": "Phase 4 (GBM) gate failed as pre-registered: the network learned the roll-off (criterion 2 passed) but lost to the near-exact Levy approximation (criteria 1 and 3 failed). Phase 4 stays recorded as PARTIAL whatever this extension shows.",
+  "phase4_result_at_registration": {
+    "criterion_1": false,
+    "criterion_2": true,
+    "criterion_3": false
+  },
+  "question": "When the desk-standard APO model is wrong (stochastic volatility), does the network's edge return?",
+  "market": {
+    "dynamics": "Heston, driftless futures, 8 substeps per day, full truncation",
+    "v0": 0.09,
+    "theta": 0.09,
+    "kappa": 2.0,
+    "xi": 0.5,
+    "rho": -0.5,
+    "seeds": "train 42 (100,000), validation 43 (50,000), test 44 (50,000, used once)"
+  },
+  "contract": "average price call, strike 100, fixings on days 1..30",
+  "premium": "Monte Carlo Heston APO price on 500,000 separate paths (seed 51); shifts mean P&L only",
+  "costs_bp": [
+    0,
+    5,
+    10,
+    20,
+    50
+  ],
+  "lambda": 1.0,
+  "network": {
+    "output": "trade",
+    "architecture": "2 x 64, ReLU",
+    "epochs": 80,
+    "state": [
+      "log-moneyness",
+      "fraction of maturity remaining",
+      "previous holding",
+      "running average of fixings / K (1.0 before the first fixing)",
+      "fraction of fixings elapsed",
+      "locked exposure",
+      "current variance / theta"
+    ]
+  },
+  "benchmarks": [
+    "Levy delta at the TRUE current volatility sqrt(v_t) each day (strongest version; still misspecified because Levy assumes volatility stays at today's level)",
+    "Levy delta with a Whalley-Wilmott-form band using the Levy gamma at current volatility, scale chosen per cost on validation paths, saved before training",
+    "Secondary reference: Levy delta at a constant 30%"
+  ],
+  "hypotheses": [
+    {
+      "id": "H1",
+      "test": "Zero cost: network entropic risk below Levy at true current vol on test paths, paired-bootstrap 95% interval excluding zero",
+      "authors_prediction": "Uncertain. Phase 3's vanilla zero-cost edge was ~0.035, but averaging dampens volatility risk, so the APO edge may be ~0.01-0.02, against the network's approximation cost of ~0.008 seen in Phase 4."
+    },
+    {
+      "id": "H2",
+      "test": "Costs: network entropic risk below the calibrated band at 3 or more of 4 cost levels, intervals excluding zero",
+      "authors_prediction": "Likely at 20-50bp; uncertain at 5-10bp."
+    },
+    {
+      "id": "H3",
+      "test": "Unwind: zero-cost network's mean hedge within 0.05 of (30 - t)/30 on deep in-the-money states (Levy probability > 0.97 at current vol) and within 0.05 of zero on deep out-of-the-money states (< 0.03), on every date with at least 200 such states",
+      "authors_prediction": "Pass."
+    }
+  ],
+  "reporting_commitment": "All three hypotheses reported whatever the outcome. No design changes after any result."
+}
