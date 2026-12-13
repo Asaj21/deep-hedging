@@ -1,0 +1,21 @@
+{
+  "phase": 4,
+  "criterion_1": {
+    "rmse": 0.013873312938986688,
+    "rmse_pass": true,
+    "entropic_diff": 0.0077740983610858905,
+    "entropic_ci_high": 0.009518425851160296,
+    "risk_pass": false,
+    "pass": false
+  },
+  "criterion_2": {
+    "pass": true
+  },
+  "criterion_3": {
+    "cost_wins_of_4": 0,
+    "pass": false
+  },
+  "phase4_pass": false,
+  "evaluated_on": "test paths, seed 44, 50,000 (first and only use)",
+  "timestamp_utc": "2026-12-13T10:47:06+00:00"
+}

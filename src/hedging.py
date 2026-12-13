@@ -2,16 +2,18 @@
 """
 Hedging P&L accounting, the hedging network, risk measures and the training loop.
 
-hedge_pnl()        NumPy P&L for any array of holdings (used by benchmarks; tested in Phase 0)
-hedge_pnl_torch()  identical accounting in PyTorch, so autodiff can trace through it
-HedgeNet           the neural network: state -> raw output, same weights every day
-policy_hedge()     turns the raw output into a hedge: "level" (output IS the hedge) or
-                   "trade" (hedge = previous holding + output, so "no trade" = output zero)
-run_network()      rolls the policy through time along each path, returns holdings and P&L.
-                   Optional extra_features (e.g. current variance under Heston) are added to the state.
-entropic_risk()    training loss: (1/lambda) * log E[exp(-lambda * PnL)]
-cvar()             reporting metric: average loss in the worst (1 - alpha) of outcomes
-train_network()    the training loop: Adam on the entropic risk, best-validation weights kept
+hedge_pnl()           NumPy P&L for any array of holdings (used by benchmarks; tested in Phase 0)
+hedge_pnl_torch()     identical accounting in PyTorch, so autodiff can trace through it
+HedgeNet              the neural network: state -> raw output, same weights every day
+policy_hedge()        turns the raw output into a hedge: "level" or "trade" (hedge = previous + output)
+run_network()         rolls the policy through time along each path, returns holdings and P&L.
+                      Optional extra_features (variance under Heston, averaging state for APOs) join the state.
+apo_payoff()          payoff of an average price call: max(mean of fixings on days 1..N - K, 0)
+apo_state_features()  the three APO state inputs on every rebalancing date
+entropic_risk()       training loss: (1/lambda) * log E[exp(-lambda * PnL)]
+cvar()                reporting metric: average loss in the worst (1 - alpha) of outcomes
+train_network()       the training loop: Adam on the entropic risk, best-validation weights kept.
+                      Optional per-path payoffs (e.g. APO); default is the vanilla call on the final price.
 """
 
 import copy
@@ -22,7 +24,7 @@ import torch
 import torch.nn as nn
 
 from src.pricing import black76_price
-from src.simulate import SEED, simulate_gbm_paths, simulate_heston_paths
+from src.simulate import SEED, simulate_gbm_paths
 
 
 # ---------------------------------------------------------------------------
@@ -88,9 +90,10 @@ class HedgeNet(nn.Module):
     Feedforward network: state -> one raw number.
 
     Base state (3 features): log-moneyness ln(F/K), fraction of maturity remaining, previous holding.
-    Extra features (e.g. current variance / theta under Heston) are appended, so n_features = 3 + extras.
+    Extra features are appended, so n_features = 3 + extras
+    (Heston: + variance/theta; average price options: + running average/K, fraction elapsed, locked exposure).
     The same weights are used on every rebalancing date; time enters only through the state.
-    The output is unconstrained (no squashing), so nothing call-specific is built in.
+    The output is unconstrained (no squashing), so nothing contract-specific is built in.
     What the raw number MEANS is decided by policy_hedge(): a hedge level, or a trade.
     """
 
@@ -129,8 +132,9 @@ def run_network(net, paths, K, T, payoff, cost=0.0, premium=0.0, liquidate_at_ex
     Roll the policy forward through time along every path at once.
 
     paths           tensor (n_paths, n_steps + 1)
-    extra_features  optional tensor (n_paths, n_steps, n_extra): extra state on each rebalancing date,
-                    e.g. current variance / theta under Heston. None = the original 3-feature state.
+    payoff          tensor (n_paths,): what the short option pays at expiry
+    extra_features  optional tensor (n_paths, n_steps, n_extra): extra state on each rebalancing date.
+                    None = the original 3-feature state.
     Returns (holdings tensor (n_paths, n_steps), P&L tensor (n_paths,)).
     At each date the network sees today's state, including what it currently holds,
     and the policy sets the new hedge. That hedge becomes 'previous holding' on the next date.
@@ -151,6 +155,35 @@ def run_network(net, paths, K, T, payoff, cost=0.0, premium=0.0, liquidate_at_ex
     holdings = torch.stack(holdings, dim=1)
     pnl = hedge_pnl_torch(paths, holdings, payoff, cost, premium, liquidate_at_expiry)
     return holdings, pnl
+
+
+# ---------------------------------------------------------------------------
+# Average price options (Phase 4)
+# ---------------------------------------------------------------------------
+
+def apo_payoff(paths, K):
+    """Average price call: max(mean of the fixings on days 1..N - K, 0). paths: array (n_paths, N + 1)."""
+    paths = np.asarray(paths, dtype=float)
+    return np.maximum(paths[:, 1:].mean(axis=1) - K, 0.0)
+
+
+def apo_state_features(paths, K):
+    """
+    The three APO state inputs on every rebalancing date t = 0 .. N-1, shape (n_paths, N, 3).
+    On date t exactly t fixings have printed (days 1..t); the hedge set on date t is held into fixing t+1.
+      [0] running average of fixings so far / K   (1.0 before the first fixing: neutral, as pre-registered)
+      [1] fraction of fixings elapsed, t / N
+      [2] locked exposure = sum of fixings so far / (N * K)
+    """
+    paths = np.asarray(paths, dtype=float)
+    n_paths, n_points = paths.shape
+    n_fix = n_points - 1
+    fixed_sum = np.concatenate([np.zeros((n_paths, 1)), np.cumsum(paths[:, 1:n_fix], axis=1)], axis=1)
+    t = np.arange(n_fix)
+    running_avg = np.where(t > 0, fixed_sum / np.maximum(t, 1), K) / K
+    frac_elapsed = np.broadcast_to(t / n_fix, (n_paths, n_fix))
+    locked = fixed_sum / (n_fix * K)
+    return np.stack([running_avg, frac_elapsed, locked], axis=2)
 
 
 # ---------------------------------------------------------------------------
@@ -181,18 +214,20 @@ def cvar(pnl, alpha=0.95):
 # ---------------------------------------------------------------------------
 
 def call_payoff_torch(paths, K):
-    """Payoff of a call at expiry, per path."""
+    """Payoff of a vanilla call at expiry, per path."""
     return torch.clamp(paths[:, -1] - K, min=0.0)
 
 
 def train_network(net, train_paths, val_paths, K, T, premium, lam, cost=0.0,
                   epochs=50, batch_size=1024, lr=1e-3, seed=SEED, print_every=5, output_mode="level",
-                  train_extra=None, val_extra=None):
+                  train_extra=None, val_extra=None, train_payoff=None, val_payoff=None):
     """
-    Train the network to minimise the entropic risk of the hedged short-call P&L.
+    Train the network to minimise the entropic risk of the hedged short-option P&L.
 
-    train_paths, val_paths  arrays (n_paths, n_steps + 1), generated with DIFFERENT seeds
-    train_extra, val_extra  optional arrays (n_paths, n_steps, n_extra) of extra state features
+    train_paths, val_paths      arrays (n_paths, n_steps + 1), generated with DIFFERENT seeds
+    train_extra, val_extra      optional arrays (n_paths, n_steps, n_extra) of extra state features
+    train_payoff, val_payoff    optional arrays (n_paths,) of payoffs (e.g. average price options);
+                                default: vanilla call on the final price
     Each step: run the policy on a batch -> P&L -> entropic risk -> gradients -> Adam update.
     After each epoch the network is scored on the validation paths it never trains on.
     The weights from the epoch with the best validation score are restored at the end.
@@ -203,8 +238,10 @@ def train_network(net, train_paths, val_paths, K, T, premium, lam, cost=0.0,
     val_paths = torch.as_tensor(val_paths, dtype=torch.float32)
     train_extra = None if train_extra is None else torch.as_tensor(train_extra, dtype=torch.float32)
     val_extra = None if val_extra is None else torch.as_tensor(val_extra, dtype=torch.float32)
-    train_payoff = call_payoff_torch(train_paths, K)
-    val_payoff = call_payoff_torch(val_paths, K)
+    train_payoff = (call_payoff_torch(train_paths, K) if train_payoff is None
+                    else torch.as_tensor(train_payoff, dtype=torch.float32))
+    val_payoff = (call_payoff_torch(val_paths, K) if val_payoff is None
+                  else torch.as_tensor(val_payoff, dtype=torch.float32))
 
     optimiser = torch.optim.Adam(net.parameters(), lr=lr)
     n_train = train_paths.shape[0]
@@ -245,11 +282,11 @@ def train_network(net, train_paths, val_paths, K, T, premium, lam, cost=0.0,
 
 
 if __name__ == "__main__":
-    # Self-check: (1) no extra features = unchanged behaviour; (2) training works with the variance input.
+    # Self-check: (1) old behaviour unchanged; (2) APO features correct; (3) APO training works.
     import json
     from pathlib import Path
 
-    from src.pricing import heston_price
+    from src.pricing import apo_levy
 
     project_root = Path(__file__).resolve().parent.parent
     out_dir2 = project_root / "outputs" / "phase2"
@@ -269,17 +306,24 @@ if __name__ == "__main__":
     print(f"(1) Phase 2 trade-mode 10bp network, validation entropic risk: {entropic_risk(pnl, c2['lam']).item():.4f}"
           f"   (recorded in Phase 2: 0.4916)")
 
-    # (2) Short Heston training run with the 4th input, current variance / theta (a check, not a result)
-    HESTON = {"v0": 0.09, "kappa": 2.0, "theta": 0.09, "xi": 0.5}
-    rho, F0, K, T, n_steps, cost, lam = -0.5, 100.0, 100.0, 30 / 252, 30, 0.001, 1.0
-    premium_h = heston_price(F0, K, T, 0.0, rho=rho, **HESTON)
-    tr_p, tr_v = simulate_heston_paths(F0=F0, rho=rho, T=T, n_steps=n_steps, n_paths=20_000, seed=SEED, **HESTON)
-    va_p, va_v = simulate_heston_paths(F0=F0, rho=rho, T=T, n_steps=n_steps, n_paths=5_000, seed=SEED + 1, **HESTON)
-    tr_extra = (tr_v[:, :-1] / HESTON["theta"])[:, :, None]       # variance on each rebalancing date, scaled
-    va_extra = (va_v[:, :-1] / HESTON["theta"])[:, :, None]
-    print(f"\n(2) Heston (rho {rho}), {cost * 1e4:.0f}bp, premium {premium_h:.4f}, 4-input network, "
-          f"20,000 paths, 10 epochs:")
+    # (2) APO features along one path
+    F0, K, sigma, n_fix = 100.0, 100.0, 0.30, 30
+    T = n_fix / 252
+    demo = simulate_gbm_paths(F0, sigma, T, n_fix, 1, seed=SEED)
+    feats = apo_state_features(demo, K)
+    print("\n(2) APO state on one path: [running average/K, fraction elapsed, locked exposure]")
+    for t in (0, 1, 15, 29):
+        print(f"    date {t:>2} ({t} fixings printed): {np.round(feats[0, t], 4)}   "
+              f"check: mean of fixings so far = {demo[0, 1:t + 1].mean() if t > 0 else float('nan'):.3f}")
+
+    # (3) Short APO training run (a check, not a result)
+    premium_apo = float(apo_levy(F0, K, sigma, np.arange(1, n_fix + 1) / 252, n_fix)[0])
+    tr = simulate_gbm_paths(F0, sigma, T, n_fix, 20_000, seed=SEED)
+    va = simulate_gbm_paths(F0, sigma, T, n_fix, 5_000, seed=SEED + 1)
+    print(f"\n(3) APO call, 10bp, premium {premium_apo:.4f}, 6-input network, 20,000 paths, 10 epochs:")
     torch.manual_seed(SEED)
-    net_h = HedgeNet(n_features=4)
-    train_network(net_h, tr_p, va_p, K, T, premium_h, lam, cost=cost, epochs=10, batch_size=1024, lr=1e-3,
-                  print_every=2, output_mode="trade", train_extra=tr_extra, val_extra=va_extra)
+    net_apo = HedgeNet(n_features=6)
+    train_network(net_apo, tr, va, K, T, premium_apo, 1.0, cost=0.001, epochs=10, batch_size=1024, lr=1e-3,
+                  print_every=2, output_mode="trade",
+                  train_extra=apo_state_features(tr, K), val_extra=apo_state_features(va, K),
+                  train_payoff=apo_payoff(tr, K), val_payoff=apo_payoff(va, K))
