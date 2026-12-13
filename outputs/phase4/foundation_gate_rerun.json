@@ -1,0 +1,12 @@
+{
+  "phase": 4,
+  "run": 2,
+  "reason": "first run (200,000 paths) failed on one price gap of 0.0245 against 0.02 while its Monte Carlo noise (3 SE ~0.035) exceeded the tolerance; declared fix: 10x paths, same thresholds, new seeds; first run kept in foundation_gate.json",
+  "paths_per_test": 2000000,
+  "price_tolerance": 0.02,
+  "delta_tolerance": 0.01,
+  "max_abs_price_gap": 0.011753145859431768,
+  "max_abs_delta_gap": 0.0017970501522962534,
+  "pass": true,
+  "timestamp_utc": "2026-12-13T10:22:48+00:00"
+}

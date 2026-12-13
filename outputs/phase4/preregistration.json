@@ -1,0 +1,55 @@
+{
+  "phase": 4,
+  "written_before_training": true,
+  "timestamp_utc": "2026-12-13T10:24:51+00:00",
+  "foundation_gate": {
+    "first_run": "FAIL (noise exceeded tolerance; kept in foundation_gate.json)",
+    "rerun": "PASS",
+    "max_abs_price_gap": 0.011753145859431768,
+    "max_abs_delta_gap": 0.0017970501522962534
+  },
+  "market": {
+    "dynamics": "GBM, 30% vol, driftless futures, zero rate",
+    "trading_days": 30,
+    "seeds": "train 42 (100,000), validation 43 (50,000), test 44 (50,000, used once)",
+    "note": "same seeds as Phase 2, so the price paths are identical: same market, different contract"
+  },
+  "contract": {
+    "type": "average price call",
+    "strike": 100.0,
+    "average": "arithmetic mean of the futures settlements on days 1..30 (30 fixings)",
+    "premium": "Levy price at inception"
+  },
+  "costs_bp": [
+    0,
+    5,
+    10,
+    20,
+    50
+  ],
+  "lambda": 1.0,
+  "network": {
+    "output": "trade (new hedge = previous holding + output)",
+    "architecture": "2 hidden layers of 64, ReLU, weights shared across dates",
+    "state": [
+      "log-moneyness ln(F/K)",
+      "fraction of maturity remaining",
+      "previous holding",
+      "running average of fixings / K (1.0 before the first fixing)",
+      "fraction of fixings elapsed",
+      "locked exposure = sum of fixings so far / (30 K)"
+    ],
+    "training": "Adam, learning rate 1e-3, batches of 1,024, 80 epochs, best validation epoch kept",
+    "one_network_per": "cost level, trained from scratch on identical paths"
+  },
+  "benchmarks": [
+    "Levy delta, rebalanced daily",
+    "Levy delta with a no-trade band of Whalley-Wilmott form, half-width = scale * (1.5 c F gamma^2 / lambda)^(1/3) using the APO's Levy gamma (numerical); scale chosen per cost on validation paths from a grid, saved before any test evaluation"
+  ],
+  "gate_criteria": [
+    "(1) Zero-cost accuracy: on test paths, RMSE of (network hedge - Levy delta) <= 0.05 over states with 5 or more fixings left, AND network entropic risk no worse than the Levy-delta hedge (paired-bootstrap 95% interval upper end <= 0).",
+    "(2) Unwind schedule, zero-cost network, test paths: on each date with at least 200 qualifying states, the mean hedge is within 0.05 of (30 - fixings done)/30 where Levy's in-the-money probability exceeds 0.97, and within 0.05 of zero where it is below 0.03.",
+    "(3) Costs: network entropic risk below the calibrated-band Levy hedge at 3 or more of the 4 cost levels, each with a paired-bootstrap 95% interval excluding zero."
+  ],
+  "reporting_commitment": "All criteria and the costed networks' unwind schedules are reported whatever the outcome. No change to design or criteria after any APO training result."
+}

@@ -1,0 +1,22 @@
+{
+  "phase": 4,
+  "test": "Levy APO price and delta vs Monte Carlo (pathwise delta), mid-month states",
+  "sigma": 0.3,
+  "n_fixings": 30,
+  "states": "0, 10, 20 fixings done, flat history at 100",
+  "strikes": [
+    90,
+    95,
+    100,
+    105,
+    110
+  ],
+  "paths_per_test": 200000,
+  "price_tolerance": 0.02,
+  "delta_tolerance": 0.01,
+  "thresholds_note": "set after seeing the inception gaps in the pricing.py self-check (max 0.013)",
+  "max_abs_price_gap": 0.02445060943612276,
+  "max_abs_delta_gap": 0.004233171661281232,
+  "pass": false,
+  "timestamp_utc": "2026-12-13T10:21:20+00:00"
+}

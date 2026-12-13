@@ -4,6 +4,7 @@ Option pricing for European options on futures.
 
 Black-76 (Phases 0-2): price, delta, gamma, vega, theta. All accept numbers or NumPy arrays.
 Heston (Phase 3): semi-closed-form price via the characteristic function.
+Average price options (Phase 4): Turnbull-Wakeman / Levy moment-matching price and delta.
 
 Inputs:
     F      futures price
@@ -130,35 +131,103 @@ def heston_price(F, K, T, r, v0, kappa, theta, xi, rho, option_type="call"):
     return float(call - np.exp(-r * T) * (F - K))
 
 
+# ---------------------------------------------------------------------------
+# Average price options (Phase 4)
+# ---------------------------------------------------------------------------
+
+def apo_levy(F, K, sigma, remaining_times, n_total, fixed_sum=0.0):
+    """
+    Turnbull-Wakeman / Levy moment-matching price and delta of an average price CALL on a future
+    (driftless futures, zero rate). Vectorised over F and fixed_sum (e.g. one value per path).
+
+    F                current futures price (number or array)
+    K                strike
+    sigma            volatility (constant, GBM)
+    remaining_times  1-D array: years from now to each fixing still to come (all > 0)
+    n_total          total number of fixings in the average
+    fixed_sum        sum of the fixings already printed (number or array, same shape as F)
+
+    Method: the not-yet-fixed sum S has mean m1 = n_rem * F and second moment
+    m2 = F^2 * sum_i sum_j exp(sigma^2 * min(t_i, t_j)). S is treated as lognormal with these moments,
+    giving an effective volatility. The option pays when S exceeds the adjusted strike
+    K* = n_total * K - fixed_sum, so price = Black-76(m1, K*) / n_total.
+    If K* <= 0 the payoff is certain: price = (fixed_sum + m1) / n_total - K, delta = n_rem / n_total.
+
+    Returns (price, delta) arrays.
+    """
+    F = np.asarray(F, dtype=float)
+    fixed_sum = np.broadcast_to(np.asarray(fixed_sum, dtype=float), F.shape)
+    t = np.asarray(remaining_times, dtype=float)
+    n_rem = len(t)
+    if n_rem == 0:
+        return np.maximum(fixed_sum / n_total - K, 0.0), np.zeros_like(F)
+
+    s2 = np.exp(sigma**2 * np.minimum.outer(t, t)).sum()          # m2 = F^2 * s2
+    T_eff = t.max()
+    sig_eff = np.sqrt(np.log(s2 / n_rem**2) / T_eff)               # effective vol of the remaining sum
+    m1 = n_rem * F
+    K_star = n_total * K - fixed_sum
+    certain = K_star <= 0
+    K_safe = np.where(certain, 1.0, K_star)
+    vol_sqrt_t = sig_eff * np.sqrt(T_eff)
+    d1 = (np.log(m1 / K_safe) + 0.5 * vol_sqrt_t**2) / vol_sqrt_t
+    d2 = d1 - vol_sqrt_t
+    option_value = m1 * norm.cdf(d1) - K_safe * norm.cdf(d2)
+    price = np.where(certain, (fixed_sum + m1) / n_total - K, option_value / n_total)
+    delta = np.where(certain, n_rem / n_total, n_rem * norm.cdf(d1) / n_total)
+    return price, delta
+
+
+def apo_itm_probability(F, K, sigma, remaining_times, n_total, fixed_sum=0.0):
+    """Levy probability that the average finishes in the money (N(d2) on the adjusted strike; 1 if certain)."""
+    F = np.asarray(F, dtype=float)
+    fixed_sum = np.broadcast_to(np.asarray(fixed_sum, dtype=float), F.shape)
+    t = np.asarray(remaining_times, dtype=float)
+    n_rem = len(t)
+    if n_rem == 0:
+        return (fixed_sum / n_total > K).astype(float)
+    s2 = np.exp(sigma**2 * np.minimum.outer(t, t)).sum()
+    T_eff = t.max()
+    vol_sqrt_t = np.sqrt(np.log(s2 / n_rem**2) / T_eff) * np.sqrt(T_eff)
+    K_star = n_total * K - fixed_sum
+    certain = K_star <= 0
+    K_safe = np.where(certain, 1.0, K_star)
+    d2 = (np.log(n_rem * F / K_safe) - 0.5 * vol_sqrt_t**2) / vol_sqrt_t
+    return np.where(certain, 1.0, norm.cdf(d2))
+
+
 if __name__ == "__main__":
-    # Self-check of the Heston formula: Black-76 limit, agreement with Monte Carlo, and the smile.
-    from src.simulate import simulate_heston_paths, implied_vol_black76
+    # Self-check of the Levy average-price pricer: vs Monte Carlo, vs vanilla, and the roll-off of delta.
+    from src.simulate import simulate_gbm_paths
 
-    F0, T = 100.0, 30 / 252
-    v0, kappa, theta, xi = 0.09, 2.0, 0.09, 0.5
-    strikes = (90.0, 100.0, 110.0)
+    F0, sigma, n_fix = 100.0, 0.30, 30
+    T = n_fix / 252
+    times_all = np.arange(1, n_fix + 1) / 252                          # fixings at the end of days 1..30
 
-    # 1) With almost no vol of vol and v0 = theta, Heston must collapse to Black-76 at sqrt(theta)
-    print("1) Limit test: vol of vol 0.01, v0 = theta = 0.09 -> should match Black-76 at 30%")
-    for K in strikes:
-        h = heston_price(F0, K, T, 0.0, v0, kappa, theta, 0.01, -0.5)
-        b = float(black76_price(F0, K, T, 0.0, 0.30))
-        print(f"   K = {K:>5.0f}: Heston {h:.5f}  Black-76 {b:.5f}  gap {abs(h - b):.1e}")
+    print("1) Average price call at inception: Levy approximation vs Monte Carlo (200,000 GBM paths)")
+    paths = simulate_gbm_paths(F0, sigma, T, n_fix, 200_000)
+    avg = paths[:, 1:].mean(axis=1)                                    # average of the 30 daily fixings
+    for K in (90.0, 95.0, 100.0, 105.0, 110.0):
+        payoff = np.maximum(avg - K, 0.0)
+        mc, se = payoff.mean(), payoff.std(ddof=1) / np.sqrt(len(payoff))
+        levy, _ = apo_levy(F0, K, sigma, times_all, n_fix)
+        levy = float(levy)
+        print(f"   K = {K:>5.0f}: Levy {levy:.4f}  MC {mc:.4f} +/- {se:.4f}  gap {levy - mc:+.4f} "
+              f"({100 * (levy - mc) / mc:+.2f}% of price)")
 
-    # 2) Closed form vs Monte Carlo (200,000 paths, 8 substeps a day), both correlations
-    print("\n2) Closed form vs Monte Carlo (z = gap in standard errors)")
-    for rho in (-0.5, 0.3):
-        paths, _ = simulate_heston_paths(F0, v0, kappa, theta, xi, rho, T, 30, 200_000)
-        F_T = paths[:, -1]
-        for K in strikes:
-            payoff = np.maximum(F_T - K, 0.0)
-            mc, se = payoff.mean(), payoff.std(ddof=1) / np.sqrt(len(payoff))
-            cf = heston_price(F0, K, T, 0.0, v0, kappa, theta, xi, rho)
-            print(f"   rho {rho:+.1f}, K = {K:>5.0f}: closed form {cf:.4f}  MC {mc:.4f} +/- {se:.4f}  z = {(mc - cf) / se:+.2f}")
+    print("\n2) At-the-money: average price call vs vanilla call (same 30 days, same 30% vol)")
+    apo_atm = float(apo_levy(F0, 100.0, sigma, times_all, n_fix)[0])
+    vanilla_atm = float(black76_price(F0, 100.0, T, 0.0, sigma))
+    eff = sigma * np.sqrt((n_fix + 1) * (2 * n_fix + 1) / (6 * n_fix**2))
+    print(f"   APO {apo_atm:.4f}  vanilla {vanilla_atm:.4f}  ratio {apo_atm / vanilla_atm:.2f}   "
+          f"(rule of thumb: effective vol ~ sigma/sqrt(3) = {eff:.1%})")
 
-    # 3) The closed form's own smile
-    print("\n3) Implied vol smile from the closed form")
-    for rho in (-0.5, 0.3):
-        vols = [implied_vol_black76(heston_price(F0, K, T, 0.0, v0, kappa, theta, xi, rho), F0, K, T, 0.0)
-                for K in (90.0, 95.0, 100.0, 105.0, 110.0)]
-        print(f"   rho {rho:+.1f}: " + "  ".join(f"K{K:.0f} {v:.2%}" for K, v in zip((90, 95, 100, 105, 110), vols)))
+    print("\n3) Roll-off: Levy delta through the month for a path that stays flat at F (strike 100)")
+    print(f"   {'fixings done':>12} {'F=110 (ITM)':>12} {'F=100 (ATM)':>12} {'F=90 (OTM)':>12} {'(30-k)/30':>10}")
+    for k in (0, 5, 10, 15, 20, 25, 29):
+        remaining = times_all[k:] - k / 252
+        row = []
+        for F_flat in (110.0, 100.0, 90.0):
+            _, d = apo_levy(F_flat, 100.0, sigma, remaining, n_fix, fixed_sum=F_flat * k)
+            row.append(float(d))
+        print(f"   {k:>12} {row[0]:>12.4f} {row[1]:>12.4f} {row[2]:>12.4f} {(n_fix - k) / n_fix:>10.4f}")
