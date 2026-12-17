@@ -1,0 +1,81 @@
+{
+  "phase": 5,
+  "written_before_any_network_is_evaluated_at_50pct": true,
+  "timestamp_utc": "2026-12-17T08:32:54+00:00",
+  "question": "A hedging network trained in a 30% volatility market is used when the market runs at 50%. How much worse does it hedge, where in the state space does it go wrong, and why?",
+  "two_failure_mechanisms_to_separate": {
+    "regime_misspecification": "The network learned the optimal hedge FOR a 30% world. Any model calibrated at 30% (Black-76 delta at 30%, a band at 30%) shares this failure; it is not specific to ML.",
+    "extrapolation": "States the network never saw in training (prices further from the strike than any 30% path reached on that date). A formula handles these; a ReLU network extends its last learned slope. This failure IS specific to ML."
+  },
+  "market": {
+    "dynamics": "GBM, driftless, exact log-space simulation",
+    "F0": 100.0,
+    "K": 100.0,
+    "T_trading_days": 30,
+    "rebalancing": "daily",
+    "lambda": 1.0,
+    "costs_bp": [
+      0,
+      5,
+      10,
+      20,
+      50
+    ],
+    "test_paths_50pct": "50,000, seed 44, sigma 50%: the same random shocks as the Phase 2 test set, scaled to 50% vol (common random numbers), used once",
+    "validation_paths_50pct": "50,000, seed 43, sigma 50% (band calibration and retraining only)",
+    "premium": "Black-76 at the TRUE 50% vol (fair value). Entropic risk is cash invariant, so the premium shifts every strategy equally and does not affect any comparison"
+  },
+  "strategies_at_50pct": {
+    "network_30": "the Phase 2 primary networks (attempt 2, trade output, 3 inputs, no vol input), unchanged, one per cost",
+    "oracle": "Black-76 delta at the true 50% (zero cost); Whalley-Wilmott band at 50% with its scale re-chosen per cost on 50% validation paths and saved before any test evaluation (costs)",
+    "stale_desk": "Black-76 delta at 30% (zero cost); Whalley-Wilmott band at 30% with the Phase 2 scales (costs): a classical desk that has not noticed the vol change, i.e. the SAME information as network_30",
+    "network_50": "same design as network_30, retrained from scratch on 50% paths (train seed 42, validation seed 43, 80 epochs)",
+    "network_vol_aware": "4 inputs (the 3 base inputs + sigma/0.30), trained on paths whose vol is drawn per path, uniform in range A = [20%, 40%] (50% is OUTSIDE) or range B = [20%, 60%] (50% is INSIDE); vol draws seed 46 (train) and 47 (validation), price shocks seeds 42 and 43; each path's fair premium at its own vol is folded into its payoff; costs 0 and 20bp only; 80 epochs. Also scored on the Phase 2 30% test paths as an interior check"
+  },
+  "definitions": {
+    "excess_risk": "strategy entropic risk minus the oracle's, on the same 50% test paths",
+    "training_range": "for each date t, the minimum and maximum of ln(F_t/K) across the 100,000 Phase 2 training paths (seed 42, 30% vol); a 50% test state outside it is a state the network never saw",
+    "significance": "paired bootstrap, 1,000 resamples, 95% interval excluding zero"
+  },
+  "hypotheses": [
+    {
+      "id": "H1",
+      "name": "degradation",
+      "test": "excess risk of network_30 at every cost, with intervals",
+      "authors_prediction": "Positive at every cost; between +1.0 and +2.0 at zero cost (the stale desk's preview excess is +1.85)."
+    },
+    {
+      "id": "H2",
+      "name": "same information",
+      "test": "network_30 minus stale_desk at every cost, with intervals",
+      "authors_prediction": "Network lower at zero cost, by 5-30% of the stale desk's excess: the flattening it learned in Phases 1-2 points the same way as a higher-vol delta. If so, the interpretation is fixed now: an accident of tail-shaping, NOT adaptation, because network_30 cannot see vol."
+    },
+    {
+      "id": "H3",
+      "name": "where: it hedges like a 30% model",
+      "test": "Zero-cost network_30 on test states with 5 or more days left and inside the training range: regress (network - delta at 50%) on (delta at 30% - delta at 50%)",
+      "authors_prediction": "Slope between 0.6 and 1.0 (below 1 because of the flattening), R-squared at least 0.6."
+    },
+    {
+      "id": "H4",
+      "name": "where: extrapolation",
+      "test": "Zero-cost network_30: RMSE of (network - delta at 30%) on states OUTSIDE the training range, against the same RMSE on in-range states with |ln(F/K)| > 0.10 (the comparable wings)",
+      "authors_prediction": "Ratio at least 2 (likely). Because only ~1% of 50% states fall outside the range, its share of the P&L damage is expected to be small next to the regime error."
+    },
+    {
+      "id": "H5",
+      "name": "recalibration",
+      "test": "network_50 below the oracle band at 3 or more of the 4 cost levels, intervals excluding zero; zero cost reported against delta at 50%",
+      "authors_prediction": "Pass: the Phase 2 advantage is a property of the method, not of the 30% world."
+    },
+    {
+      "id": "H6",
+      "name": "vol as an input: interpolation vs extrapolation",
+      "test": "excess risk at 50% of the range-B and range-A vol-aware networks, at 0 and 20bp",
+      "authors_prediction": "H6a: range B (50% inside training) within 0.05 of the oracle at both costs - pass likely. H6b: range A (50% outside) lands between range B and network_30 - likely, but how far a ReLU network extrapolates in vol is uncertain."
+    }
+  ],
+  "gate": "As specified: the degradation is documented and explained. Passes when (1) H1 is measured with intervals at every cost, (2) its location is attributed with H3 and H4, (3) its cause is attributed with H2, H5 and H6, and (4) every failed prediction is explained in the write-up. Individual predictions may fail without failing the gate; the full prediction scorecard is reported.",
+  "preview_disclosed": "Before registering, a benchmark-only preview (NO network evaluated) on 50% validation paths (seed 43), run with this repo's code: zero-cost entropic risk 2.618 for delta at 30% against 0.770 for delta at 50%; with the Phase 2 band scales, band at 30% 2.761/2.931/3.314/4.537 against band at 50% (not re-calibrated) 0.910/1.055/1.357/2.211 at 5/10/20/50bp. Share of 50% states outside the per-date training range 1.0%; outside the central 99% of training states 11.9%.",
+  "reporting_commitment": "Every hypothesis reported whatever the outcome. No design changes after any result."
+}
