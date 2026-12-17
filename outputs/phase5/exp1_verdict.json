@@ -1,0 +1,45 @@
+{
+  "H1": {
+    "pass": true,
+    "excess_by_cost": {
+      "0": 1.5892,
+      "5": 1.5603,
+      "10": 1.4597,
+      "20": 1.4106,
+      "50": 1.328
+    },
+    "prediction": "positive every cost; +1.0 to +2.0 at zero cost"
+  },
+  "H2": {
+    "pass": false,
+    "network_minus_stale_0bp": -0.7028,
+    "ci": [
+      -0.8852,
+      -0.4973
+    ],
+    "share_of_stale_excess_avoided": 0.307,
+    "prediction": "lower, 5-30% of stale excess"
+  },
+  "H3": {
+    "pass": true,
+    "slope": 0.86,
+    "r_squared": 0.958,
+    "n_states": 1287394,
+    "prediction": "slope 0.6-1.0, R-squared >= 0.6"
+  },
+  "H4": {
+    "pass": true,
+    "rmse_out_of_range": 0.042,
+    "rmse_in_range_wings": 0.0191,
+    "ratio": 2.2,
+    "n_out": 14218,
+    "n_wings": 512943,
+    "prediction": "ratio >= 2",
+    "diagnostic_not_registered": {
+      "entropic_change_if_never_seen_states_used_delta30": -0.0091,
+      "share_impossible_hedges_out_of_range": 0.53,
+      "share_impossible_hedges_in_range": 0.025
+    }
+  },
+  "timestamp_utc": "2026-12-17T08:55:28+00:00"
+}

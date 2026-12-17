@@ -1,0 +1,78 @@
+{
+  "phase": 5,
+  "timestamp_utc": "2026-12-17T09:54:14+00:00",
+  "scorecard": [
+    {
+      "id": "H1",
+      "prediction": "degradation positive every cost; +1.0 to +2.0 at 0bp",
+      "pass": true,
+      "result": "excess +1.59 at 0bp, +1.33 at 50bp"
+    },
+    {
+      "id": "H2",
+      "prediction": "network_30 avoids 5-30% of the stale excess",
+      "pass": false,
+      "result": "avoided 30.7% (above the range; band narrower than noise)"
+    },
+    {
+      "id": "H3",
+      "prediction": "slope 0.6-1.0, R-squared >= 0.6",
+      "pass": true,
+      "result": "slope 0.86, R-squared 0.958"
+    },
+    {
+      "id": "H4",
+      "prediction": "extrapolation RMSE ratio >= 2",
+      "pass": true,
+      "result": "ratio 2.2"
+    },
+    {
+      "id": "H5",
+      "prediction": "network_50 beats the oracle band at >= 3 of 4 costs",
+      "pass": true,
+      "result": "4 of 4"
+    },
+    {
+      "id": "H6a",
+      "prediction": "range B within 0.05 of the oracle (one-sided, fixed before test)",
+      "pass": true,
+      "result": "excess -0.189 at 0bp, -0.199 at 20bp; two-sided reading: FAIL"
+    },
+    {
+      "id": "H6b",
+      "prediction": "range A between range B and network_30",
+      "pass": true,
+      "result": "A -0.015/-0.044, B -0.189/-0.199, network_30 +1.589/+1.411 at 0/20bp"
+    }
+  ],
+  "h6a_reading": "one-sided (excess <= +0.05), fixed and disclosed before test scoring; two-sided reported alongside",
+  "gate_status": "pending explanation in the write-up: measured (H1), located (H3, H4), caused (H2, H5, H6)",
+  "h6_ordering_checks": [
+    {
+      "cost_bp": 0,
+      "A_minus_B": [
+        0.1734120591561279,
+        0.15102076855290109,
+        0.19263766089364678
+      ],
+      "A_minus_network_30": [
+        -1.6044082130878952,
+        -1.8420250852197413,
+        -1.3682678285441658
+      ]
+    },
+    {
+      "cost_bp": 20,
+      "A_minus_B": [
+        0.15414169815289291,
+        0.13361971426743322,
+        0.17240612946238332
+      ],
+      "A_minus_network_30": [
+        -1.455051680157526,
+        -1.6509682067186051,
+        -1.2743048440938747
+      ]
+    }
+  ]
+}
