@@ -4,7 +4,7 @@ A neural network that learns an option hedging policy directly from simulated pa
 
 Based on Buehler, Gonon, Teichmann and Wood, "Deep Hedging", Quantitative Finance 19(8), 2019 (arXiv:1802.03042), following the experiment design of Sections 5.2 and 5.3, with an extension to commodity average price options.
 
-Author: Ayushmaan (Nonu) Jerath
+Author: Ayushmaan Jerath
 
 ## Headline results
 
