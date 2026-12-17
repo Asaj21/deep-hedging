@@ -14,6 +14,8 @@ Phase 3 (Heston stochastic volatility; benchmarks given the true current volatil
 
 Phase 4 (average price option, the commodity-standard contract). The network learned the option's mechanical roll-off on its own, holding within about 0.01 of the theoretical schedule as each daily fixing locked in. But under GBM the desk-standard Levy approximation is almost exact, and the network lost to it by about 7% at zero cost and 2-3% at 5-20bp, tying at 50bp: small hedge errors cost risk when there is nothing to improve. Under stochastic volatility the result was the same, because averaging damps volatility risk and leaves little for the network to exploit; its only win was at 50bp. The boundary this sets: the network adds value where the classical model is materially wrong (transaction costs, unhedgeable volatility risk on a vanilla), not where it is already nearly right.
 
+Phase 5 (limitations: trained at 30% volatility, used in a 50% market). The Phase 2 networks, which have no volatility input, nearly tripled their risk relative to a hedge at the true volatility, and made 86% of the same error as a classical desk still marking 30% (R-squared 0.96): a stale-model failure that any model calibrated to 30% shares, not one specific to machine learning. The machine-learning-specific failure, extrapolation to prices never seen in training, produced impossible hedges (short futures against a short call) on 53% of those states but cost under 1% of the damage, and a simple output guardrail catches it; the regime error passes every output check. Both fixes worked: retraining at 50% restored the Phase 2 advantage at every cost, and a single network given volatility as an input, trained across 20-60%, matched the retrained one without retraining, at no cost in a normal 30% market. Six of seven pre-registered predictions held.
+
 ## The problem
 
 A short option is hedged with futures, rebalanced daily. Terminal P&L per unit of option:
@@ -54,11 +56,13 @@ Headline claims are always stated with their frictions. In a complete market at 
 
 14. Average price options are benchmarked with the Turnbull-Wakeman / Levy moment-matching approximation (Black-76 on an adjusted strike), validated against Monte Carlo on both price and pathwise delta, with a Whalley-Wilmott-form band built on the option's own Levy gamma and calibrated on validation paths.
 
+15. Out-of-regime degradation (Phase 5) is measured as excess risk over an oracle hedging at the true volatility, not as raw risk, because every strategy is riskier in a more volatile market. The fair comparison for a network without a volatility input is a "stale desk" (delta or band still at the old volatility): same information, different method. Volatility-aware networks take sigma/0.30 as an extra input, are trained on paths whose volatility is drawn per path, and have each path's fair premium netted against its payoff.
+
 ## Baseline parameters (fixed)
 
 - Underlying: futures, F0 = 100
 - Options: European call, K = 100 (Phases 0-3); average price call on 30 daily fixings, K = 100 (Phase 4)
-- Volatility: 30% annualised (GBM); Heston with v0 = theta = 0.09, kappa = 2, xi = 0.5
+- Volatility: 30% annualised (GBM); Heston with v0 = theta = 0.09, kappa = 2, xi = 0.5; Phase 5 tests at 50%
 - Maturity: 30 trading days, rebalanced daily (252 trading days per year)
 - Transaction cost grid: c in {0, 5, 10, 20, 50} basis points of notional per unit traded, one way
 - lambda = 1.0, frozen at the end of Phase 1, before any Phase 2 training
@@ -152,9 +156,21 @@ Phase 4 result: gate PARTIAL - the roll-off was learned; no advantage over a nea
 - Interpretation: the network adds value where the classical model is materially wrong, not where it is already nearly right. Its one robust advantage on this contract is at high cost (50bp), where it also pays less in costs. Best training epochs were 73-80 of 80, so the networks were still improving.
 - Records: outputs/phase4/ (foundation gate runs and tests, preregistration.json, levy_band_scales.json, sweep, five networks and histories, training_summary_apo.csv, phase4_test_results.csv, phase4_test_bootstrap.csv, phase4_unwind_schedule.csv, gate_results.json, phase4_test_comparison.png) and outputs/phase4/heston_extension/ (preregistration.json, band scales, five networks and histories, extension test results, bootstrap, schedule, results.json, chart), plus outputs/results_log.csv.
 
-Phase 5 - Limitations. Train at 30% vol, test at 50%. Gate: the degradation is documented and explained.
+Phase 5 - Limitations. Train at 30% vol, test at 50%. Gate (as specified): the degradation is documented and explained; operationalised before any network was evaluated at 50% as: measured (H1), located in the state space (H3, H4), attributed to a cause (H2, H5, H6), and every failed prediction explained. Individual predictions may fail without failing the gate.
+Design (pre-registered and pushed before any network was evaluated at 50%, outputs/phase5/preregistration.json, including a disclosed benchmark-only preview): test paths are the Phase 2 test shocks (seed 44) scaled to 50% volatility, so only the volatility changes. Strategies: the Phase 2 networks unchanged (network_30); an oracle (delta, or Whalley-Wilmott band re-calibrated at 50% on validation paths, scale 0.375 at every cost); a stale desk (delta, or band, at 30% with the Phase 2 scales); the same network design retrained at 50% (network_50); and volatility-aware networks trained on per-path volatility uniform in 20-40% (range A, 50% outside) or 20-60% (range B, 50% inside), at 0 and 20bp. A state is "never seen" if its log-moneyness lies outside the minimum-maximum of the 100,000 Phase 2 training paths on that date.
 
-Phase 6 - Write-up and charts.
+Phase 5 result: gate PASSED; 6 of 7 predictions held.
+- H1 degradation (pass): network_30 excess risk over the oracle +1.59 at zero cost (entropic risk 2.45 against 0.86), +1.56/+1.46/+1.41/+1.33 at 5/10/20/50bp; all intervals exclude zero. The stale desk's excess is +2.29 to +2.84.
+- H3 regime error (pass): regressing (network - delta at 50%) on (delta at 30% - delta at 50%) over 1.29 million in-range test states gives slope 0.86 and R-squared 0.96. The network hedges like a 30% model; it cannot adapt because volatility is not one of its inputs.
+- H2 same information (fail): the network avoided 30.7% of the stale desk's excess risk at zero cost (-0.70, 95% CI -0.89 to -0.50) against a predicted 5-30%. The mechanism matches: carrying 86% of the stale hedge error implies roughly 0.86^2 = 74% of its risk. The registered range was narrower than the measurement noise (the interval implies 22-39%). The pre-committed reading holds: an accident of the flattening learned at 30%, not adaptation. The gap widens with cost (-1.51 at 50bp); its mechanism is not established.
+- H4 extrapolation (pass): on never-seen states (0.95% of test states, constant across dates because the blind spot is a fixed number of standard deviations: about 4.4 at 30%, which is about 2.6 at 50%), the network departs from its own world's answer (delta at 30%) 2.2 times as much as on comparable seen states. 53% of never-seen states received impossible hedges (outside 0-1 futures per option by more than 0.02) against 2.5% of seen states, yet substituting delta at 30% on those states changes entropic risk by only -0.009, under 1% of the damage.
+- H5 recalibration (pass, 4 of 4): network_50 beats the oracle at every cost by 0.17-0.32 (zero cost -0.20), all significant. The Phase 2 advantage is a property of the method, not of the 30% world.
+- H6 volatility as an input: range B (50% inside training) beats the oracle by 0.19-0.20 at 0 and 20bp, matching network_50 (H6a pass on the one-sided reading fixed before test scoring; the two-sided reading, within 0.05 either way, fails because it beats the oracle by more). Range A (50% outside training) ties the oracle (-0.015, 95% CI -0.13 to +0.07 at zero cost); ordering B < A < network_30 holds with all differences significant (H6b pass). Interior check on the 30% test set: range A slightly better than the Phase 2 benchmarks (-0.010, significant), range B tied: training across volatilities costs nothing in a normal market.
+- Caveats: a GBM step change is not a realistic regime shift (no volatility of volatility, skew or jumps); network_30 without a volatility input is a worst case, since a desk always sees implied volatility; volatility-aware networks were given the true volatility, so estimation error is untested; extrapolation was tested one modest step only (40% to 50%); the networks' edge over true-volatility benchmarks is much larger at 50% than at 30%, partly because lambda = 1 was frozen for a 30% world and larger P&L swings make the entropic objective more tail-focused.
+- Process notes: the test-scoring cell was run on a copy of the repository before the author ran it, to verify it executes; afterwards only the chart layout changed. The H6a reading was fixed after a training convergence check and before test scoring, and both readings are reported.
+- Records: outputs/phase5/ (preregistration.json, config.json, oracle band scales and sweep, training_range_map.csv, exp1 results, bootstrap and verdict, exp1_where_it_fails.png, nine networks and histories, training_summary_phase5.csv, exp2_3_test_results.csv, gate_results.json, phase5_fixes.png) and outputs/results_log.csv.
+
+Phase 6 - Write-up and charts (notebook 07_writeup).
 
 ## Reproducibility
 
@@ -163,12 +179,12 @@ Phase 6 - Write-up and charts.
 - Every result is also appended to outputs/results_log.csv, one row per run and strategy; re-running a notebook replaces its rows rather than duplicating them.
 - Validation and test paths are generated with different seeds from training paths and are never used for training; the test set is not used for model selection.
 - Gates from Phase 2 attempt 2 onwards are pre-registered and pushed to GitHub before training; from Phase 3 the training cells refuse to run until the pre-registration is in the pushed history.
-- Notebooks 01 and 02 were restarted and run top to bottom before commit and reproduced exactly. Notebooks 03-05 contain long training runs and cells that write pre-registration records, so they are not re-run in full (doing so would overwrite pushed pre-registrations); their reproducibility rests on fixed seeds, self-contained cells that regenerate their own paths, and backward-compatibility checks (a saved Phase 2 network re-scored to its recorded value, 0.4916, after each shared-code change). Earlier versions of this README stated that every notebook was fully re-run before commit; that was corrected at the Phase 4 checkpoint.
+- Notebooks 01 and 02 were restarted and run top to bottom before commit and reproduced exactly. Notebooks 03-06 contain long training runs and cells that write pre-registration records, so they are not re-run in full (doing so would overwrite pushed pre-registrations); their reproducibility rests on fixed seeds, self-contained cells that regenerate their own paths, and backward-compatibility checks (a saved Phase 2 network re-scored to its recorded value, 0.4916, after each shared-code change). Earlier versions of this README stated that every notebook was fully re-run before commit; that was corrected at the Phase 4 checkpoint.
 - Exact package versions are pinned in requirements.txt.
 
 ## Repository structure
 
-- notebooks/ - one notebook per phase: 01_blackseventysix, 02_zero_cost_replication, 03_transaction_costs, 04_stochastic_vol, 05_average_price_options
+- notebooks/ - one notebook per phase: 01_blackseventysix, 02_zero_cost_replication, 03_transaction_costs, 04_stochastic_vol, 05_average_price_options, 06_limitations, 07_writeup (Phase 6)
 - src/pricing.py - Black-76 prices and Greeks; Heston closed-form price; Levy average price option price, delta and in-the-money probability
 - src/simulate.py - path simulation (GBM and Heston), Monte Carlo pricing and implied volatility
 - src/hedging.py - P&L accounting, the hedging network (level or trade output, optional extra state), average price option payoff and state, risk measures and the training loop
@@ -178,4 +194,4 @@ Phase 6 - Write-up and charts.
 
 ## Status
 
-Phase 4 complete (gate partial). Phase 5 next.
+Phase 5 complete (gate passed). Phase 6 (write-up and charts) next.
