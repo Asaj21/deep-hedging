@@ -1,0 +1,16 @@
+{
+  "H1": {
+    "pass": false,
+    "diff": 0.013163452830298183,
+    "ci_high": 0.015487369643931626
+  },
+  "H2": {
+    "pass": false,
+    "cost_wins_of_4": 1
+  },
+  "H3": {
+    "pass": true
+  },
+  "evaluated_on": "Heston test paths, seed 44, 50,000 (first and only use)",
+  "timestamp_utc": "2026-12-13T11:11:44+00:00"
+}

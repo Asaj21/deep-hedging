@@ -1,6 +1,6 @@
 # Deep Hedging under Transaction Costs
 
-A neural network that learns an option hedging policy directly from simulated paths, instead of computing a delta from a pricing model. It is evaluated against standard hedging strategies once proportional transaction costs, discrete rebalancing and stochastic volatility are included.
+A neural network that learns an option hedging policy directly from simulated paths, instead of computing a delta from a pricing model. It is evaluated against standard hedging strategies once proportional transaction costs, discrete rebalancing and stochastic volatility are included, and on the commodity-standard average price option.
 
 Based on Buehler, Gonon, Teichmann and Wood, "Deep Hedging", Quantitative Finance 19(8), 2019 (arXiv:1802.03042), following the experiment design of Sections 5.2 and 5.3, with an extension to commodity average price options.
 
@@ -11,6 +11,8 @@ Author: Ayushmaan (Nonu) Jerath
 Phase 2 (GBM, daily rebalancing, proportional costs). On 50,000 untouched test paths, the network's hedge of a short at-the-money call had significantly lower risk than a Whalley-Wilmott no-trade band calibrated to daily rebalancing, at every cost level from 5 to 50bp: entropic risk 2-4% lower and CVaR 99% 9-11% lower (paired bootstrap, 95% confidence intervals excluding zero). It pays slightly more in transaction costs to obtain a thinner loss tail, and it learned a soft band (partial adjustment) rather than the textbook hard no-trade band. At zero cost it ties Black-76 delta on the risk measure it was trained on, as it should.
 
 Phase 3 (Heston stochastic volatility; benchmarks given the true current volatility). With futures as the only hedge, volatility risk cannot be hedged, so Black-76 delta is no longer optimal even at zero cost. The network beat it by about 7% at zero cost and beat a re-calibrated Whalley-Wilmott band at every cost level, in both a metals-like regime (price-vol correlation -0.5) and an energy-like regime (+0.3), all significant. It learned a skew-adjusted delta: below Black-76 delta in the put-skew regime and above it in the call-skew regime, matching minimum-variance theory in sign and at 40-75% of its size.
+
+Phase 4 (average price option, the commodity-standard contract). The network learned the option's mechanical roll-off on its own, holding within about 0.01 of the theoretical schedule as each daily fixing locked in. But under GBM the desk-standard Levy approximation is almost exact, and the network lost to it by about 7% at zero cost and 2-3% at 5-20bp, tying at 50bp: small hedge errors cost risk when there is nothing to improve. Under stochastic volatility the result was the same, because averaging damps volatility risk and leaves little for the network to exploit; its only win was at 50bp. The boundary this sets: the network adds value where the classical model is materially wrong (transaction costs, unhedgeable volatility risk on a vanilla), not where it is already nearly right.
 
 ## The problem
 
@@ -30,9 +32,9 @@ Headline claims are always stated with their frictions. In a complete market at 
 
 3. Reported risk metrics: CVaR at 95% and 99% of the hedged loss, alongside mean and standard deviation of P&L, turnover and the share of days with a trade. Training uses the entropic measure; reporting uses what a risk manager reads. Differences between strategies are only claimed when a paired bootstrap 95% confidence interval excludes zero.
 
-4. Network state: log-moneyness, fraction of maturity remaining, current holding delta_{t-1}, and (under stochastic volatility) current variance divided by its long-run level. The current holding is essential: without it the network cannot know what a trade would cost, and no-trade behaviour cannot emerge. It is included from Phase 1 so the architecture is identical across phases.
+4. Network state: log-moneyness, fraction of maturity remaining, current holding delta_{t-1}; under stochastic volatility, current variance divided by its long-run level; for average price options, the running average of fixings relative to the strike, the fraction of fixings elapsed and the locked exposure. The current holding is essential: without it the network cannot know what a trade would cost, and no-trade behaviour cannot emerge.
 
-5. Network: feedforward, 2 hidden layers of 64 units, ReLU, weights shared across time steps, unconstrained output (nothing call-specific is built in). Adam optimiser, learning rate 1e-3, batches of 1,024 paths, 100,000 training paths.
+5. Network: feedforward, 2 hidden layers of 64 units, ReLU, weights shared across time steps, unconstrained output (nothing contract-specific is built in). Adam optimiser, learning rate 1e-3, batches of 1,024 paths, 100,000 training paths.
 
 6. Futures simulated with zero drift. Futures are martingales under the pricing measure, and their real-world drift over a one-month horizon is small. With non-zero drift, a risk-averse optimiser adds a directional position on top of the hedge (demonstrated in Phase 1), which would contaminate the comparison with delta. Zero drift isolates hedging from speculation.
 
@@ -48,12 +50,14 @@ Headline claims are always stated with their frictions. In a complete market at 
 
 12. Network output. In Phase 1 the network outputs the hedge level. From Phase 2 the primary network outputs the trade (new hedge = previous holding + output), so that not trading means outputting zero; it was chosen over the level-output network because it scored better on validation at every cost, before the test set was used. Both are reported in Phase 2.
 
-13. Under stochastic volatility every benchmark is computed at the true current volatility on each date (1% floor), not a fixed 30%: the strongest version. A constant-30% delta is reported as a reference for a desk that ignores moving volatility. This flatters the benchmarks relative to practice, where volatility must be estimated; the network is given the same true variance.
+13. Under stochastic volatility every benchmark is computed at the true current volatility on each date (1% floor), not a fixed 30%: the strongest version. A constant-30% version is reported as a reference for a desk that ignores moving volatility. This flatters the benchmarks relative to practice, where volatility must be estimated; the network is given the same true variance.
+
+14. Average price options are benchmarked with the Turnbull-Wakeman / Levy moment-matching approximation (Black-76 on an adjusted strike), validated against Monte Carlo on both price and pathwise delta, with a Whalley-Wilmott-form band built on the option's own Levy gamma and calibrated on validation paths.
 
 ## Baseline parameters (fixed)
 
 - Underlying: futures, F0 = 100
-- Option: European call, K = 100 (at-the-money)
+- Options: European call, K = 100 (Phases 0-3); average price call on 30 daily fixings, K = 100 (Phase 4)
 - Volatility: 30% annualised (GBM); Heston with v0 = theta = 0.09, kappa = 2, xi = 0.5
 - Maturity: 30 trading days, rebalanced daily (252 trading days per year)
 - Transaction cost grid: c in {0, 5, 10, 20, 50} basis points of notional per unit traded, one way
@@ -63,9 +67,9 @@ Headline claims are always stated with their frictions. In a complete market at 
 ## Benchmarks, in order of seriousness
 
 1. No hedge: the floor.
-2. Black-76 delta, rebalanced every step: a straw man under costs. No result claims victory against this alone.
-3. Whalley-Wilmott no-trade band around delta, trading to the nearest band edge when outside it; band width calibrated to daily rebalancing (textbook width also reported). The main benchmark.
-4. Leland-adjusted volatility delta hedge (round-trip cost 2c).
+2. Black-76 delta (Levy delta for average price options), rebalanced every step: a straw man under costs. No result claims victory against this alone.
+3. A no-trade band around delta, trading to the nearest band edge when outside it; band width calibrated to daily rebalancing (textbook width also reported). The main benchmark.
+4. Leland-adjusted volatility delta hedge (round-trip cost 2c), for vanilla options.
 
 ## Phases and gates
 
@@ -135,7 +139,18 @@ Phase 3 result: PASSED; robustness run also passes.
 - Caveats: at low cost most of the advantage is handling volatility risk rather than cost management; the network still pays slightly more in costs than Whalley-Wilmott; both the network and the benchmarks are given the true current variance, which a desk must estimate; robustness was tested across rho only; under Heston the hysteresis slope is inflated by a persistent volatility-driven offset, so its rise with cost is meaningful but its level is not pure hysteresis.
 - Records: outputs/phase3/ (foundation_gate.json, foundation_gate_tests.csv, preregistration.json, ww_band_scales_heston.json, sweep and reference CSVs, ten networks and histories, training_summary_heston.csv, phase3_test_results.csv, phase3_test_bootstrap.csv, gate_results.json, phase3_test_comparison.png) and outputs/results_log.csv.
 
-Phase 4 - Commodity extension: average price option. State adds running average, fraction of fixings elapsed, and locked exposure. Benchmark delta from a moment-matching approximation (Turnbull-Wakeman / Levy), since Black-76 does not price average price options. Gate: the hedge unwinds on a sensible schedule through the pricing month.
+Phase 4 - Commodity extension: average price option. An average price call, strike 100, on the arithmetic mean of 30 daily futures settlements over the option's life, under GBM at 30% on the same price paths as Phase 2 (same market, different contract). State adds the running average of fixings relative to the strike, the fraction of fixings elapsed and the locked exposure. Benchmark: Levy delta, daily and with a calibrated no-trade band built on the option's Levy gamma.
+Foundation gate: Levy price and delta against Monte Carlo (pathwise delta) at 0, 10 and 20 fixings done and strikes 90-110; price gap <= 0.02, delta gap <= 0.01. The first run (200,000 paths per test) failed on one price gap of 0.0245, because its Monte Carlo noise (3 standard errors ~0.035) exceeded the tolerance; the thresholds had been set after seeing the inception gaps. A declared re-run with ten times the paths, the same thresholds and new seeds passed: max price gap 0.0118 (inside its noise), max delta gap 0.0018. The finer test also showed Levy's genuine small error: it underprices out-of-the-money average price calls by about 1-4% (at most 0.008). Both runs are kept.
+Gate (pre-registered and pushed before training): (1) zero-cost accuracy, RMSE of network minus Levy delta <= 0.05 over states with 5 or more fixings left, and entropic risk no worse than the Levy-delta hedge; (2) unwind schedule, the zero-cost network's mean hedge within 0.05 of (30 - fixings done)/30 on deep in-the-money states (Levy probability > 0.97) and within 0.05 of zero on deep out-of-the-money states (< 0.03), on every date with at least 200 such states; (3) entropic risk below the calibrated band at 3 or more of the 4 cost levels.
+
+Phase 4 result: gate PARTIAL - the roll-off was learned; no advantage over a near-exact benchmark.
+- An average price option is about half as risky to hedge as the vanilla (Levy-delta hedge entropic risk 0.115 against 0.24), because averaging damps volatility (effective volatility about sigma/sqrt(3)) and its gamma collapses as fixings lock in.
+- Criterion 2 passed: the network learned the roll-off on its own, within about 0.012 of (30 - t)/30 on deep in-the-money states from day 5 and near zero on deep out-of-the-money states.
+- Criterion 1 failed on risk: RMSE against Levy delta was 0.014 (passing), but entropic risk was 0.0078 higher than the Levy hedge at zero cost (95% CI +0.006 to +0.010). A daily hedge error of about 0.014, exposed to a daily futures move of about 1.9 for 30 days, adds about 0.021 of P&L variance, roughly +0.01 of entropic risk, which accounts for most of the loss.
+- Criterion 3 failed (0 of 4): the network was 0.006-0.007 worse than the calibrated band at 5-20bp and tied at 50bp. Test entropic risk: Levy delta 0.109/0.201/0.293/0.478/1.044, calibrated band 0.109/0.196/0.277/0.432/0.865, network 0.117/0.202/0.285/0.439/0.862 at 0/5/10/20/50bp.
+- Declared extension, pre-registered with written predictions before any work on it: the same contract under Heston (rho = -0.5), with Levy at the true current volatility as the benchmark. Knowing today's volatility was worth only about 6% for the average price option (against 28% for the vanilla), so there was little for the network to exploit. Zero-cost win: failed (network +0.013 worse). Beats calibrated band at 3 or more costs: failed (1 of 4; the network won only at 50bp, by 0.021). Unwind schedule: passed. The registered prediction for the zero-cost test ("uncertain") was too optimistic; an updated expectation stated before training, after a 6% preview, was that it would fail.
+- Interpretation: the network adds value where the classical model is materially wrong, not where it is already nearly right. Its one robust advantage on this contract is at high cost (50bp), where it also pays less in costs. Best training epochs were 73-80 of 80, so the networks were still improving.
+- Records: outputs/phase4/ (foundation gate runs and tests, preregistration.json, levy_band_scales.json, sweep, five networks and histories, training_summary_apo.csv, phase4_test_results.csv, phase4_test_bootstrap.csv, phase4_unwind_schedule.csv, gate_results.json, phase4_test_comparison.png) and outputs/phase4/heston_extension/ (preregistration.json, band scales, five networks and histories, extension test results, bootstrap, schedule, results.json, chart), plus outputs/results_log.csv.
 
 Phase 5 - Limitations. Train at 30% vol, test at 50%. Gate: the degradation is documented and explained.
 
@@ -147,20 +162,20 @@ Phase 6 - Write-up and charts.
 - Every experiment run writes a record (config.json or gate_results.json) next to its outputs in outputs/, recording parameters, seeds and library versions.
 - Every result is also appended to outputs/results_log.csv, one row per run and strategy; re-running a notebook replaces its rows rather than duplicating them.
 - Validation and test paths are generated with different seeds from training paths and are never used for training; the test set is not used for model selection.
-- Gates from Phase 2 attempt 2 onwards are pre-registered and pushed to GitHub before training.
-- Every notebook is restarted and run top to bottom before its results are trusted or committed, so no result depends on hidden state from deleted or out-of-order cells.
+- Gates from Phase 2 attempt 2 onwards are pre-registered and pushed to GitHub before training; from Phase 3 the training cells refuse to run until the pre-registration is in the pushed history.
+- Notebooks 01 and 02 were restarted and run top to bottom before commit and reproduced exactly. Notebooks 03-05 contain long training runs and cells that write pre-registration records, so they are not re-run in full (doing so would overwrite pushed pre-registrations); their reproducibility rests on fixed seeds, self-contained cells that regenerate their own paths, and backward-compatibility checks (a saved Phase 2 network re-scored to its recorded value, 0.4916, after each shared-code change). Earlier versions of this README stated that every notebook was fully re-run before commit; that was corrected at the Phase 4 checkpoint.
 - Exact package versions are pinned in requirements.txt.
 
 ## Repository structure
 
-- notebooks/ - one notebook per phase, 01 to 06
-- src/pricing.py - Black-76 prices and Greeks; Heston closed-form price; later the average price option approximation
+- notebooks/ - one notebook per phase: 01_blackseventysix, 02_zero_cost_replication, 03_transaction_costs, 04_stochastic_vol, 05_average_price_options
+- src/pricing.py - Black-76 prices and Greeks; Heston closed-form price; Levy average price option price, delta and in-the-money probability
 - src/simulate.py - path simulation (GBM and Heston), Monte Carlo pricing and implied volatility
-- src/hedging.py - P&L accounting, the hedging network (level or trade output, optional extra state), risk measures and the training loop
-- src/benchmarks.py - delta, Whalley-Wilmott (with band scaling) and Leland hedges, and trading statistics
+- src/hedging.py - P&L accounting, the hedging network (level or trade output, optional extra state), average price option payoff and state, risk measures and the training loop
+- src/benchmarks.py - delta, Whalley-Wilmott (with band scaling) and Leland hedges; Levy surfaces (with volatility per path and date) and band hedges for average price options; trading statistics
 - src/results.py - the run log
 - outputs/ - charts, saved models, each run's record, and results_log.csv
 
 ## Status
 
-Phase 3 complete (gate passed). Phase 4 next.
+Phase 4 complete (gate partial). Phase 5 next.
