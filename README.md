@@ -6,6 +6,8 @@ Based on Buehler, Gonon, Teichmann and Wood, "Deep Hedging", Quantitative Financ
 
 Author: Ayushmaan Jerath
 
+**Start here: [WRITEUP.md](WRITEUP.md)**, a 3-4 page summary of the results and their limitations, with charts. This README is the full technical record.
+
 ## Headline results
 
 Phase 2 (GBM, daily rebalancing, proportional costs). On 50,000 untouched test paths, the network's hedge of a short at-the-money call had significantly lower risk than a Whalley-Wilmott no-trade band calibrated to daily rebalancing, at every cost level from 5 to 50bp: entropic risk 2-4% lower and CVaR 99% 9-11% lower (paired bootstrap, 95% confidence intervals excluding zero). It pays slightly more in transaction costs to obtain a thinner loss tail, and it learned a soft band (partial adjustment) rather than the textbook hard no-trade band. At zero cost it ties Black-76 delta on the risk measure it was trained on, as it should.
@@ -170,7 +172,13 @@ Phase 5 result: gate PASSED; 6 of 7 predictions held.
 - Process notes: the test-scoring cell was run on a copy of the repository before the author ran it, to verify it executes; afterwards only the chart layout changed. The H6a reading was fixed after a training convergence check and before test scoring, and both readings are reported.
 - Records: outputs/phase5/ (preregistration.json, config.json, oracle band scales and sweep, training_range_map.csv, exp1 results, bootstrap and verdict, exp1_where_it_fails.png, nine networks and histories, training_summary_phase5.csv, exp2_3_test_results.csv, gate_results.json, phase5_fixes.png) and outputs/results_log.csv.
 
-Phase 6 - Write-up and charts (notebook 07_writeup).
+Phase 6 - Write-up and charts (notebook 07_writeup). Gate (as specified): a 3-4 page write-up with a limitations section, and three charts: P&L distributions by strategy at a representative cost, the network's hedge against Black-76 delta showing the emergent band, and CVaR against cost with one curve per strategy.
+
+Phase 6 result: COMPLETE.
+- WRITEUP.md: the question, set-up, results by phase with frictions stated, a limitations section led by the Phase 5 regime-shift results, and a closing view of where a learned hedging policy earns a place on a desk.
+- Charts (outputs/phase6/): chart1_pnl_distributions.png (20bp, with a log-scale left tail and CVaR 99% markers), chart2_hedge_vs_delta.png (5bp against 50bp at 20 days to expiry, coloured by yesterday's holding minus today's delta), chart3_cvar_vs_cost.png (CVaR 95% and 99%, recorded Phase 2 results). They are rebuilt from the Phase 2 test set and saved networks; before plotting, the notebook re-scores four strategies at 20bp and ties out to the recorded Phase 2 values to four decimals.
+- Reading of chart 3: the network has the thinnest tail at every cost; its CVaR 99% lead over Leland is roughly constant (about 0.2), while its lead over the calibrated band and delta widens with cost. Leland has the thinner tail of the two classical cost-aware hedges on CVaR, the calibrated band on entropic risk.
+- Limitation recorded at this stage: every network was trained once from one random initialisation, so the bootstrap intervals capture test-path noise but not variation from retraining.
 
 ## Reproducibility
 
@@ -180,10 +188,12 @@ Phase 6 - Write-up and charts (notebook 07_writeup).
 - Validation and test paths are generated with different seeds from training paths and are never used for training; the test set is not used for model selection.
 - Gates from Phase 2 attempt 2 onwards are pre-registered and pushed to GitHub before training; from Phase 3 the training cells refuse to run until the pre-registration is in the pushed history.
 - Notebooks 01 and 02 were restarted and run top to bottom before commit and reproduced exactly. Notebooks 03-06 contain long training runs and cells that write pre-registration records, so they are not re-run in full (doing so would overwrite pushed pre-registrations); their reproducibility rests on fixed seeds, self-contained cells that regenerate their own paths, and backward-compatibility checks (a saved Phase 2 network re-scored to its recorded value, 0.4916, after each shared-code change). Earlier versions of this README stated that every notebook was fully re-run before commit; that was corrected at the Phase 4 checkpoint.
+- Notebook 07 regenerates everything it plots and ties out to the recorded Phase 2 values before drawing.
 - Exact package versions are pinned in requirements.txt.
 
 ## Repository structure
 
+- WRITEUP.md - the 3-4 page write-up with charts
 - notebooks/ - one notebook per phase: 01_blackseventysix, 02_zero_cost_replication, 03_transaction_costs, 04_stochastic_vol, 05_average_price_options, 06_limitations, 07_writeup (Phase 6)
 - src/pricing.py - Black-76 prices and Greeks; Heston closed-form price; Levy average price option price, delta and in-the-money probability
 - src/simulate.py - path simulation (GBM and Heston), Monte Carlo pricing and implied volatility
@@ -194,4 +204,4 @@ Phase 6 - Write-up and charts (notebook 07_writeup).
 
 ## Status
 
-Phase 5 complete (gate passed). Phase 6 (write-up and charts) next.
+Complete. Phases 0, 1, 3 and 5 passed their gates; Phases 2 and 4 are recorded as partial against their gates (Phase 2: hysteresis emerged, a hard no-trade band did not; Phase 4: the roll-off was learned, no edge over the near-exact Levy benchmark). Phase 6 (write-up and charts) delivered.
